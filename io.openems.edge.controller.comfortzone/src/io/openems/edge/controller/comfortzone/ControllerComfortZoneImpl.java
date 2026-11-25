@@ -81,6 +81,8 @@ public class ControllerComfortZoneImpl extends AbstractOpenemsComponent
 	private Efficiency efficiency;
 	private ZoneSchedule schedule;
 	private ManualOverride manualOverride;
+	/** Whether the current override has been logged. */
+	private boolean overrideLogged;
 
 	private ComfortZoneMode priorMode = ComfortZoneMode.OFF;
 
@@ -205,6 +207,12 @@ public class ControllerComfortZoneImpl extends AbstractOpenemsComponent
 						modeOf(this.hvac.getModeChannel().value().get()), this.hvac.getSetpointChannel().value().get()),
 				this.schedule.nextChange(now));
 		this.channel(ControllerComfortZone.ChannelId.MANUAL_OVERRIDE).setNextValue(hold);
+		if (hold != this.overrideLogged) {
+			this.overrideLogged = hold;
+			this.logInfo(this.log, hold //
+					? "Manual change followed: " + this.manualOverride.describe() //
+					: "Manual change ended: back to the plan");
+		}
 		if (hold) {
 			// Nothing is sent during a manual override, except a hard safety limit
 			command = protection(this.config.hvacMode(), roomC, this.config.minTemperature(),

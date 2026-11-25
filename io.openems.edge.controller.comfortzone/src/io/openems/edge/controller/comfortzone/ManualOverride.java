@@ -2,6 +2,7 @@ package io.openems.edge.controller.comfortzone;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Locale;
 
 import io.openems.edge.hvac.api.HvacMode;
 
@@ -149,6 +150,32 @@ final class ManualOverride {
 	 */
 	synchronized boolean active() {
 		return this.active;
+	}
+
+	/**
+	 * The active override for the log: what the controller had sent, what the
+	 * device shows instead, and the expected end.
+	 *
+	 * @return the description, or null if no override is active
+	 */
+	synchronized String describe() {
+		if (!this.active) {
+			return null;
+		}
+		return "sent " + describe(this.lastSent.on(), this.lastSent.mode(), this.lastSent.setpointDeci()) //
+				+ ", device shows " + describe(this.manual.on(), this.manual.mode(), this.manual.setpointDeci()) //
+				+ ", until " + (this.until == null ? "the user reverses it" : this.until);
+	}
+
+	private static String describe(Boolean on, HvacMode mode, Integer setpointDeci) {
+		if (on == null) {
+			return "unknown";
+		}
+		if (!on) {
+			return "off";
+		}
+		return "on " + (mode == null ? "?" : mode.name().toLowerCase(Locale.ROOT)) + " "
+				+ (setpointDeci == null ? "?" : setpointDeci / 10.0 + " °C");
 	}
 
 	/**

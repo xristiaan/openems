@@ -105,6 +105,32 @@ class ZonePlanningTest {
 	}
 
 	@Test
+	void itPreheatsForTheComfortPeriod() {
+		var outdoor = new double[SLOTS];
+		Arrays.fill(outdoor, -2);
+		// 5 °C until 09:00, then 19.5 °C (the office)
+		var schedule = new double[SLOTS];
+		Arrays.fill(schedule, 5);
+		Arrays.fill(schedule, 36, SLOTS, 19.5);
+		var physics = new ZonePhysicsConfig(HvacMode.HEAT, 0.9, 70, 400, 1000, 5, 30, HEAT_PUMP, outdoor);
+		var matrix = new ZoneModeSwitchingMatrix(DeviceType.MODULATING, 0, 1, 1);
+		// the default costs: above the setback before 09:00 costs nothing anyway
+		var planning = new ZonePlanning(physics, matrix, 1.5, DEFAULT_COST, 0.5, null, schedule);
+
+		assertEquals(21.0, planning.setpointFor(ComfortZoneMode.BOOST, 10), "BOOST aims for 09:00's target");
+		assertEquals(5.0, planning.setpointFor(ComfortZoneMode.ON, 10));
+		assertEquals(6.5, planning.setpointFor(ComfortZoneMode.BOOST, 0), "09:00 is more than 8 h ahead");
+
+		var targets = planning.targets(SLOTS);
+		assertEquals(0, targets.get(10).costOf(15), 1e-9, "warm before 09:00 is free");
+		assertTrue(targets.get(0).costOf(15) > 0, "but not more than 8 h before");
+
+		var plan = plan(planning, prices(0.40), 8);
+		var at9 = plan.slots().get(35).endState();
+		assertTrue(at9 > 18.5, "warm at 09:00: " + at9);
+	}
+
+	@Test
 	void anOnOffDevicePaysForEveryStart() {
 		var matrix = new ZoneModeSwitchingMatrix(DeviceType.ON_OFF, 0.02, 2, 3);
 
