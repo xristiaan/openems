@@ -1,0 +1,85 @@
+# Scheduling simulator (command line)
+
+Runs the EMS planning over quarter-hour profiles, with the same code as the Pi:
+`io.openems.edge.scheduling.planning` (DP arbitration, battery and PV planning).
+Not part of the Edge app.
+
+```
+.\gradlew.bat :io.openems.edge.scheduling.simulator:jar
+java -jar io.openems.edge.scheduling.simulator/generated/io.openems.edge.scheduling.simulator.jar scenario.json [--out dir]
+```
+
+Writes `<scenario>.csv` (one row per quarter, `;`-separated) and `<scenario>.summary.json`
+next to the scenario (or in `--out`), and prints the summary.
+
+## How it works
+
+Every quarter:
+
+1. **Plan** the horizon (default 96 quarters) exactly as the DP Controller does, with what
+   was known at that moment:
+   - spot prices: day-ahead (tomorrow's known from 13:00 local), the rest at the fallback
+     price; or `perfect`;
+   - consumption: the average of the same quarter on the previous days (`previous-days`),
+     or `perfect` / `flat`;
+   - PV: `perfect` (the actual production) or `column` (`pvForecastW` per slot).
+2. **Execute** only that quarter against the actual values: PV under the planned command
+   limit, the battery in its planned mode picking up the actual residual (as the Battery
+   Controller does in real time), within its C-rate and SoC band.
+3. Carry the state (SoC, modes) on to the next quarter.
+
+Two references run on the same profiles: **no battery** (and no curtailment) and
+**self-consumption** (battery always ON). The horizon shrinks at the end of the data, so
+the last day is planned with less look-ahead.
+
+## Scenario
+
+Every setting has a default (the controllers' defaults); only `slots` is required.
+
+```json
+{
+  "name": "example",
+  "timeZone": "Europe/Amsterdam",
+  "grid": { "importCapacityW": 17250, "exportCapacityW": 17250 },
+  "tariff": {
+    "buy":  { "spotFactor": 1, "addEurPerKwh": 0.02, "taxEurPerKwh": 0.1088, "vatPercent": 21 },
+    "sell": { "spotFactor": 1, "addEurPerKwh": -0.02, "taxEurPerKwh": 0, "vatPercent": 0 },
+    "priceKnowledge": "day-ahead",
+    "fallbackSpotEurPerKwh": null
+  },
+  "planning": {
+    "horizonSlots": 96, "maxRounds": 4, "convergenceThresholdFraction": 0.05,
+    "loadForecast": "previous-days", "loadForecastDays": 7, "flatLoadW": 500,
+    "pvForecast": "perfect"
+  },
+  "battery": {
+    "capacityWh": 10000, "initialSoc": 0.5,
+    "socMinNormal": 0.2, "socMaxNormal": 0.8, "socMinSafe": 0.1, "socMaxSafe": 0.9,
+    "cRateOnCharge": 0.25, "cRateOnDischarge": 0.25, "cRateBoostCharge": 0.5, "cRateBoostDischarge": 0.5,
+    "cRateForcedCharge": 0.25, "cRateForcedDischarge": 0.5,
+    "cRateForcedBoostCharge": 0.5, "cRateForcedBoostDischarge": 1.0,
+    "chargeEfficiency": 0.95, "dischargeEfficiency": 0.95,
+    "degradationCostEurPerKwh": 0.03, "degradationCostBoostMultiplier": 2.0,
+    "deviationCostEurPerKwh": 0.05, "endOfHorizonValueFactor": 1.0
+  },
+  "pv": { "inverterRatedW": 4000, "pFracMin": 0.05, "pFracMax": 1.0, "curtailmentSupported": true },
+  "slots": [
+    { "start": "2026-12-01T23:00:00Z", "loadW": 350, "pvW": 0, "spotEurPerKwh": 0.105, "pvForecastW": 0 }
+  ]
+}
+```
+
+- Leave out `battery` or `pv` for a site without one.
+- `slots` must be consecutive quarters. `loadW` is the site's own consumption without
+  battery and PV; `pvW` what PV could produce uncurtailed.
+- Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`; a negative `add` on `sell` is
+  the supplier's fee for feed-in.
+- `fallbackSpotEurPerKwh: null` uses the average of the known prices in the horizon (the
+  Pi uses its configured flat fallback price instead).
+
+## Summary
+
+`ems`, `referenceNoBattery` and `referenceSelfConsumption` each give import/export kWh,
+peak import, energy cost, battery wear and the total; `savingVsNoBatteryEur` and
+`savingVsSelfConsumptionEur` compare the totals. `planVsActualGridKwh` sums the gap between
+the planned and the actual grid power: how much the forecasts were off.

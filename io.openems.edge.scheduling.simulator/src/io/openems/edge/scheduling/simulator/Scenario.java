@@ -1,0 +1,263 @@
+package io.openems.edge.scheduling.simulator;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
+import io.openems.edge.scheduling.planning.battery.BatteryPhysicsConfig;
+import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
+
+/**
+ * One simulation run: the site, its tariff, the planning settings and the
+ * quarter-hour profiles. Read from JSON; every setting has a default, so a
+ * scenario only states what differs (see {@code README.md} of this project).
+ *
+ * @param name     a label for the reports
+ * @param zone     the local time zone (day-ahead prices, load forecast)
+ * @param grid     the grid connection
+ * @param tariff   how spot prices become buy and sell prices
+ * @param planning the planning settings
+ * @param battery  the battery, or null for none
+ * @param pv       the PV system, or null for none
+ * @param slots    the quarter-hour profiles, consecutive
+ */
+public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Planning planning, Battery battery,
+		Pv pv, List<Slot> slots) {
+
+	/**
+	 * The grid connection.
+	 *
+	 * @param importCapacityW the most the site may import, in W
+	 * @param exportCapacityW the most the site may export, in W (positive)
+	 */
+	public record Grid(double importCapacityW, double exportCapacityW) {
+	}
+
+	/**
+	 * A price rule: {@code (spot · spotFactor + add + tax) · (1 + vat/100)}.
+	 *
+	 * @param spotFactor   the share of the spot price passed on
+	 * @param addEurPerKwh the supplier's mark-up (negative: a fee on selling)
+	 * @param taxEurPerKwh the energy tax
+	 * @param vatPercent   the VAT
+	 */
+	public record PriceRule(double spotFactor, double addEurPerKwh, double taxEurPerKwh, double vatPercent) {
+
+		/**
+		 * Applies the rule.
+		 *
+		 * @param spotEurPerKwh the spot price
+		 * @return the price, in Euro per kWh
+		 */
+		public double apply(double spotEurPerKwh) {
+			return (spotEurPerKwh * this.spotFactor + this.addEurPerKwh + this.taxEurPerKwh)
+					* (1 + this.vatPercent / 100);
+		}
+	}
+
+	/** What the planner knows of future prices. */
+	public enum PriceKnowledge {
+		/** Like the real market: tomorrow's prices only from 13:00 local. */
+		DAY_AHEAD,
+		/** Every price of the horizon. */
+		PERFECT
+	}
+
+	/**
+	 * The tariff.
+	 *
+	 * @param buy                   buying from the grid
+	 * @param sell                  selling to the grid
+	 * @param knowledge             what the planner knows of future prices
+	 * @param fallbackSpotEurPerKwh the spot price assumed where none is known
+	 *                                  yet, or null for the average of the
+	 *                                  known ones
+	 */
+	public record Tariff(PriceRule buy, PriceRule sell, PriceKnowledge knowledge, Double fallbackSpotEurPerKwh) {
+	}
+
+	/** How the planner forecasts the site's own consumption. */
+	public enum LoadForecast {
+		/** The average of the same quarter on the previous days. */
+		PREVIOUS_DAYS,
+		/** The actual consumption (an upper bound for what planning can do). */
+		PERFECT,
+		/** A flat value, like the Pi's base load setting. */
+		FLAT
+	}
+
+	/** How the planner forecasts PV. */
+	public enum PvForecast {
+		/** The actual production. */
+		PERFECT,
+		/** The scenario's {@code pvForecastW} column (else the actual). */
+		COLUMN
+	}
+
+	/**
+	 * The planning settings, the same as the DP Controller's on the Pi.
+	 *
+	 * @param horizonSlots                 the slots planned ahead
+	 * @param maxRounds                    the arbitration rounds at most
+	 * @param convergenceThresholdFraction when arbitration has converged
+	 * @param loadForecast                 how consumption is forecast
+	 * @param loadForecastDays             the days averaged for
+	 *                                         {@link LoadForecast#PREVIOUS_DAYS}
+	 * @param flatLoadW                    the flat load, and the forecast
+	 *                                         while there is no history yet
+	 * @param pvForecast                   how PV is forecast
+	 */
+	public record Planning(int horizonSlots, int maxRounds, double convergenceThresholdFraction,
+			LoadForecast loadForecast, int loadForecastDays, double flatLoadW, PvForecast pvForecast) {
+	}
+
+	/**
+	 * The battery.
+	 *
+	 * @param settings   its planning parameters
+	 * @param initialSoc the SoC at the start, as a fraction
+	 */
+	public record Battery(BatteryPlanning.Settings settings, double initialSoc) {
+	}
+
+	/**
+	 * The PV system.
+	 *
+	 * @param inverterRatedW       the inverter's rated power, in W
+	 * @param pFracMin             the lowest controllable output, as a
+	 *                                 fraction of the rated power
+	 * @param pFracMax             the highest controllable output, as a
+	 *                                 fraction of the rated power
+	 * @param curtailmentSupported whether the inverter can be limited
+	 */
+	public record Pv(double inverterRatedW, double pFracMin, double pFracMax, boolean curtailmentSupported) {
+	}
+
+	/**
+	 * One quarter hour of the profiles.
+	 *
+	 * @param start         the start of the quarter
+	 * @param loadW         the site's own consumption (without battery and
+	 *                          PV), in W
+	 * @param pvW           what PV could produce uncurtailed, in W
+	 * @param spotEurPerKwh the spot price
+	 * @param pvForecastW   the PV forecast made the day before, or null
+	 */
+	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW) {
+	}
+
+	/**
+	 * Reads a scenario.
+	 *
+	 * @param json the scenario as JSON
+	 * @return the scenario
+	 * @throws IllegalArgumentException if it is incomplete or inconsistent
+	 */
+	public static Scenario parse(JsonObject json) {
+		final var name = str(json, "name", "scenario");
+		final var zone = ZoneId.of(str(json, "timeZone", "Europe/Amsterdam"));
+
+		var g = obj(json, "grid");
+		final var grid = new Grid(num(g, "importCapacityW", 17_250), num(g, "exportCapacityW", 17_250));
+
+		var t = obj(json, "tariff");
+		var fallback = t.has("fallbackSpotEurPerKwh") && !t.get("fallbackSpotEurPerKwh").isJsonNull()
+				? t.get("fallbackSpotEurPerKwh").getAsDouble()
+				: null;
+		final var tariff = new Tariff(priceRule(obj(t, "buy")), priceRule(obj(t, "sell")),
+				PriceKnowledge.valueOf(enumName(t, "priceKnowledge", "day-ahead")), fallback);
+
+		var p = obj(json, "planning");
+		final var planning = new Planning((int) num(p, "horizonSlots", 96), (int) num(p, "maxRounds", 4),
+				num(p, "convergenceThresholdFraction", 0.05),
+				LoadForecast.valueOf(enumName(p, "loadForecast", "previous-days")),
+				(int) num(p, "loadForecastDays", 7), num(p, "flatLoadW", 500),
+				PvForecast.valueOf(enumName(p, "pvForecast", "perfect")));
+
+		final var battery = json.has("battery") && !json.get("battery").isJsonNull() ? battery(obj(json, "battery"))
+				: null;
+		final var pv = json.has("pv") && !json.get("pv").isJsonNull() ? pv(obj(json, "pv")) : null;
+
+		var slots = new ArrayList<Slot>();
+		if (!json.has("slots")) {
+			throw new IllegalArgumentException("The scenario has no slots");
+		}
+		for (JsonElement e : json.getAsJsonArray("slots")) {
+			var s = e.getAsJsonObject();
+			var forecast = s.has("pvForecastW") && !s.get("pvForecastW").isJsonNull()
+					? s.get("pvForecastW").getAsDouble()
+					: null;
+			slots.add(new Slot(Instant.parse(str(s, "start", null)), num(s, "loadW", 0), num(s, "pvW", 0),
+					num(s, "spotEurPerKwh", Double.NaN), forecast));
+		}
+		checkSlots(slots);
+		return new Scenario(name, zone, grid, tariff, planning, battery, pv, List.copyOf(slots));
+	}
+
+	private static Battery battery(JsonObject b) {
+		var physics = new BatteryPhysicsConfig(//
+				num(b, "capacityWh", 10_000), //
+				num(b, "socMinNormal", 0.20), num(b, "socMaxNormal", 0.80), //
+				num(b, "socMinSafe", 0.10), num(b, "socMaxSafe", 0.90), //
+				num(b, "cRateOnCharge", 0.25), num(b, "cRateOnDischarge", 0.25), //
+				num(b, "cRateBoostCharge", 0.5), num(b, "cRateBoostDischarge", 0.5), //
+				num(b, "cRateForcedCharge", 0.25), num(b, "cRateForcedDischarge", 0.5), //
+				num(b, "cRateForcedBoostCharge", 0.5), num(b, "cRateForcedBoostDischarge", 1.0), //
+				num(b, "chargeEfficiency", 0.95), num(b, "dischargeEfficiency", 0.95), //
+				num(b, "degradationCostEurPerKwh", 0.03), num(b, "degradationCostBoostMultiplier", 2.0));
+		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwh", 0.05),
+				num(b, "endOfHorizonValueFactor", 1.0));
+		return new Battery(settings, num(b, "initialSoc", 0.5));
+	}
+
+	private static Pv pv(JsonObject p) {
+		return new Pv(num(p, "inverterRatedW", 4_000), num(p, "pFracMin", 0.05), num(p, "pFracMax", 1.0),
+				!p.has("curtailmentSupported") || p.get("curtailmentSupported").getAsBoolean());
+	}
+
+	private static PriceRule priceRule(JsonObject r) {
+		return new PriceRule(num(r, "spotFactor", 1), num(r, "addEurPerKwh", 0), num(r, "taxEurPerKwh", 0),
+				num(r, "vatPercent", 0));
+	}
+
+	private static void checkSlots(List<Slot> slots) {
+		if (slots.isEmpty()) {
+			throw new IllegalArgumentException("The scenario has no slots");
+		}
+		for (var i = 0; i < slots.size(); i++) {
+			var s = slots.get(i);
+			if (Double.isNaN(s.spotEurPerKwh())) {
+				throw new IllegalArgumentException("Slot " + s.start() + " has no spotEurPerKwh");
+			}
+			if (i > 0 && !s.start().equals(slots.get(i - 1).start().plusSeconds(900))) {
+				throw new IllegalArgumentException("Slot " + s.start() + " does not follow the previous quarter");
+			}
+		}
+	}
+
+	private static JsonObject obj(JsonObject json, String key) {
+		return json.has(key) && json.get(key).isJsonObject() ? json.getAsJsonObject(key) : new JsonObject();
+	}
+
+	private static double num(JsonObject json, String key, double fallback) {
+		return json.has(key) && !json.get(key).isJsonNull() ? json.get(key).getAsDouble() : fallback;
+	}
+
+	private static String str(JsonObject json, String key, String fallback) {
+		if (json.has(key) && !json.get(key).isJsonNull()) {
+			return json.get(key).getAsString();
+		}
+		if (fallback == null) {
+			throw new IllegalArgumentException("Missing '" + key + "'");
+		}
+		return fallback;
+	}
+
+	private static String enumName(JsonObject json, String key, String fallback) {
+		return str(json, key, fallback).trim().toUpperCase().replace('-', '_');
+	}
+}

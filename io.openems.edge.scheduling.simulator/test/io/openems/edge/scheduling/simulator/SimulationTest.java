@@ -1,0 +1,101 @@
+package io.openems.edge.scheduling.simulator;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
+
+import org.junit.jupiter.api.Test;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+class SimulationTest {
+
+	/**
+	 * Two winter-ish days in Amsterdam time: 400 W load with an evening peak,
+	 * PV around noon, cheap nights and expensive evenings.
+	 */
+	private static JsonObject scenario(boolean withBattery, String knowledge) {
+		var json = new JsonObject();
+		json.addProperty("name", "test");
+		var tariff = new JsonObject();
+		tariff.addProperty("priceKnowledge", knowledge);
+		var buy = new JsonObject();
+		buy.addProperty("taxEurPerKwh", 0.10);
+		buy.addProperty("vatPercent", 21);
+		tariff.add("buy", buy);
+		json.add("tariff", tariff);
+		var pv = new JsonObject();
+		pv.addProperty("inverterRatedW", 5000);
+		json.add("pv", pv);
+		if (withBattery) {
+			var battery = new JsonObject();
+			battery.addProperty("capacityWh", 10000);
+			battery.addProperty("initialSoc", 0.3);
+			json.add("battery", battery);
+		}
+		var slots = new JsonArray();
+		var start = Instant.parse("2026-06-01T22:00:00Z"); // 00:00 local
+		for (var i = 0; i < 2 * 96; i++) {
+			var hour = (i % 96) / 4.0;
+			var s = new JsonObject();
+			s.addProperty("start", start.plusSeconds(900L * i).toString());
+			s.addProperty("loadW", hour >= 17 && hour < 21 ? 1500 : 400);
+			s.addProperty("pvW", Math.max(0, 4000 * Math.sin(Math.PI * (hour - 6) / 14)));
+			s.addProperty("spotEurPerKwh", hour < 6 ? 0.05 : hour >= 17 && hour < 21 ? 0.30 : 0.12);
+			slots.add(s);
+		}
+		json.add("slots", slots);
+		return json;
+	}
+
+	@Test
+	void energyBalancesEveryQuarter() throws Exception {
+		var sc = Scenario.parse(scenario(true, "perfect"));
+		for (var q : new Simulation(sc).run()) {
+			assertEquals(q.loadW() - q.pvW() + q.batteryW(), q.gridW(), 1e-6);
+			assertTrue(q.soc() >= 0.10 - 1e-9 && q.soc() <= 0.90 + 1e-9, "SoC " + q.soc());
+		}
+	}
+
+	@Test
+	void theBatteryLowersTheCost() throws Exception {
+		var sc = Scenario.parse(scenario(true, "perfect"));
+		var summary = Report.summary(sc, new Simulation(sc).run());
+		assertTrue(summary.get("savingVsNoBatteryEur").getAsDouble() > 0, summary.toString());
+		assertTrue(summary.getAsJsonObject("ems").get("importKwh").getAsDouble() < summary
+				.getAsJsonObject("referenceNoBattery").get("importKwh").getAsDouble(), summary.toString());
+	}
+
+	@Test
+	void withoutBatteryTheEmsIsTheReference() throws Exception {
+		var sc = Scenario.parse(scenario(false, "perfect"));
+		var summary = Report.summary(sc, new Simulation(sc).run());
+		assertEquals(0, summary.get("savingVsNoBatteryEur").getAsDouble(), 1e-9);
+	}
+
+	@Test
+	void dayAheadPricesAreOnlyKnownFromOnePm() {
+		var sc = Scenario.parse(scenario(false, "day-ahead"));
+		var sim = new Simulation(sc);
+		// 12:00 local (quarter 48): tomorrow's evening price is not known yet,
+		// so it is the average of today's remaining ones.
+		var noon = sim.knownSpot(48, 96);
+		assertEquals(0.12, noon[0], 1e-9);
+		assertTrue(noon[95] != 0.30 && noon[95] > 0.12, String.valueOf(noon[95]));
+		// 13:00 local: tomorrow is known.
+		var onePm = sim.knownSpot(52, 96);
+		assertEquals(0.05, onePm[44], 1e-9); // 00:00 tomorrow
+	}
+
+	@Test
+	void theLoadForecastOnlyUsesThePast() {
+		var sc = Scenario.parse(scenario(false, "perfect"));
+		var sim = new Simulation(sc);
+		// Day 1: no history yet, the flat default.
+		assertEquals(500, sim.loadForecast(0, 4)[0], 1e-9);
+		// Day 2, 18:00 local: yesterday's 18:00.
+		assertEquals(1500, sim.loadForecast(96 + 72, 4)[0], 1e-9);
+	}
+}

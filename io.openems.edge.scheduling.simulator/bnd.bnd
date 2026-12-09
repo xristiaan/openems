@@ -1,0 +1,22 @@
+Bundle-Name: EnergyPro Scheduling Simulator (command line)
+Bundle-Vendor: EnergyPro
+Bundle-License: https://opensource.org/licenses/EPL-2.0
+Bundle-Version: 1.0.0.${tstamp}
+
+# A plain command-line program, not part of the Edge app: it runs the same
+# planning as the Pi (io.openems.edge.scheduling.planning) over recorded or
+# synthetic quarter-hour profiles. The planning classes and Gson are copied
+# into the jar, so it runs with
+#   java -jar generated/io.openems.edge.scheduling.simulator.jar scenario.json
+Main-Class: io.openems.edge.scheduling.simulator.Main
+-conditionalpackage: \
+	io.openems.edge.scheduling.algorithm.*,\
+	io.openems.edge.scheduling.planning.*,\
+	com.google.gson.*
+-buildpath: \
+	com.google.gson;version='2.14.0',\
+	io.openems.edge.scheduling.algorithm,\
+	io.openems.edge.scheduling.planning,\
+
+-testpath: \
+	${testpath}

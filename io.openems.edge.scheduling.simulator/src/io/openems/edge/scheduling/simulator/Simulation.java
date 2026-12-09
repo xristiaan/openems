@@ -1,0 +1,276 @@
+package io.openems.edge.scheduling.simulator;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+import io.openems.edge.scheduling.planning.DpArbitration;
+import io.openems.edge.scheduling.planning.PlanableResource;
+import io.openems.edge.scheduling.planning.PlanningException;
+import io.openems.edge.scheduling.planning.battery.BatteryMode;
+
+/**
+ * The quarter-hour loop. Every quarter it plans the horizon ahead exactly as
+ * the DP Controller on the Pi does (same arbitration, same resource
+ * planning), with what the planner could know at that moment: day-ahead
+ * prices, a consumption forecast from the past, a PV forecast. It then
+ * executes only that quarter, against the actual consumption and production,
+ * and carries the state (SoC, modes) on to the next quarter.
+ *
+ * <p>
+ * Two references run along on the same profiles: the site without battery
+ * (and without curtailment), and the battery doing plain self-consumption
+ * (always ON: charge from surplus, discharge into shortfall).
+ */
+public final class Simulation {
+
+	private static final double HOURS = 0.25;
+
+	private final Scenario scenario;
+
+	/**
+	 * Creates a simulation.
+	 *
+	 * @param scenario the scenario
+	 */
+	public Simulation(Scenario scenario) {
+		this.scenario = scenario;
+	}
+
+	/**
+	 * One simulated quarter.
+	 *
+	 * @param start          the start of the quarter
+	 * @param loadW          the actual consumption, in W
+	 * @param pvAvailableW   what PV could have produced, in W
+	 * @param pvW            what PV produced, in W
+	 * @param pvMode         PV's planned mode, or null
+	 * @param batteryW       the battery's power, charge-positive, in W
+	 * @param batteryMode    the battery's planned mode, or null
+	 * @param soc            the SoC at the end of the quarter, or NaN
+	 * @param gridW          the grid power, import-positive, in W
+	 * @param buyEurPerKwh   the buy price
+	 * @param sellEurPerKwh  the sell price
+	 * @param costEur        the energy cost of the quarter (negative:
+	 *                           revenue)
+	 * @param degradationEur the battery's wear cost
+	 * @param plannedGridW   the grid power the plan expected for this quarter
+	 * @param rounds         the arbitration rounds used
+	 * @param refNoBatteryGridW   the reference without battery: grid power
+	 * @param refNoBatteryCostEur the reference without battery: cost
+	 * @param refSelfGridW        the self-consumption reference: grid power
+	 * @param refSelfCostEur      the self-consumption reference: energy
+	 *                                cost
+	 * @param refSelfWearEur      the self-consumption reference: the
+	 *                                battery's wear cost
+	 * @param refSelfSoc          the self-consumption reference: SoC
+	 */
+	public record Quarter(Instant start, double loadW, double pvAvailableW, double pvW, String pvMode,
+			double batteryW, String batteryMode, double soc, double gridW, double buyEurPerKwh,
+			double sellEurPerKwh, double costEur, double degradationEur, double plannedGridW, int rounds,
+			double refNoBatteryGridW, double refNoBatteryCostEur, double refSelfGridW, double refSelfCostEur,
+			double refSelfWearEur, double refSelfSoc) {
+	}
+
+	/**
+	 * Runs the simulation.
+	 *
+	 * @return one record per quarter
+	 * @throws PlanningException if a resource cannot plan
+	 */
+	public List<Quarter> run() throws PlanningException {
+		var sc = this.scenario;
+		var slots = sc.slots();
+		var battery = sc.battery() == null ? null : new SimBattery(sc.battery());
+		var selfBattery = sc.battery() == null ? null : new SimBattery(sc.battery());
+		var pv = sc.pv() == null ? null : new SimPv(sc.pv());
+		var resources = new ArrayList<PlanableResource>();
+		if (pv != null) {
+			resources.add(pv);
+		}
+		if (battery != null) {
+			resources.add(battery);
+		}
+
+		var out = new ArrayList<Quarter>();
+		for (var t = 0; t < slots.size(); t++) {
+			final var now = slots.get(t);
+			var horizon = Math.min(sc.planning().horizonSlots(), slots.size() - t);
+
+			var baseLoadW = this.loadForecast(t, horizon);
+			var spot = this.knownSpot(t, horizon);
+			var buy = new double[horizon];
+			var sell = new double[horizon];
+			var importW = new double[horizon];
+			var exportW = new double[horizon];
+			for (var h = 0; h < horizon; h++) {
+				buy[h] = sc.tariff().buy().apply(spot[h]);
+				sell[h] = sc.tariff().sell().apply(spot[h]);
+				importW[h] = Math.max(0, sc.grid().importCapacityW() - baseLoadW[h]);
+				exportW[h] = Math.max(0, sc.grid().exportCapacityW() + baseLoadW[h]);
+			}
+			if (pv != null) {
+				pv.setForecast(this.pvForecast(t, horizon));
+			}
+
+			DpArbitration.Result result = null;
+			if (!resources.isEmpty()) {
+				result = DpArbitration.runDetailed(resources, buy, sell, importW, exportW, baseLoadW,
+						sc.planning().maxRounds(), sc.planning().convergenceThresholdFraction());
+			}
+
+			// Execute this quarter with the actual values and actual prices.
+			final var actualBuy = sc.tariff().buy().apply(now.spotEurPerKwh());
+			final var actualSell = sc.tariff().sell().apply(now.spotEurPerKwh());
+			var pvAvailableW = sc.pv() == null ? 0 : Math.max(0, Math.min(now.pvW(), sc.pv().inverterRatedW()));
+
+			var pvW = pvAvailableW;
+			String pvMode = null;
+			if (pv != null && result != null) {
+				var executed = pv.execute(result.budget().get(SimPv.ID)[0], now.pvW());
+				pvW = executed.producedW();
+				pvMode = executed.mode().name();
+			}
+			var batteryW = 0.0;
+			var degradation = 0.0;
+			String batteryMode = null;
+			var soc = Double.NaN;
+			if (battery != null) {
+				var executed = battery.execute(now.loadW() - pvW);
+				batteryW = executed.chargeW();
+				degradation = executed.degradationEur();
+				batteryMode = executed.mode().name();
+				soc = battery.soc();
+			}
+			var gridW = now.loadW() - pvW + batteryW;
+			var plannedGridW = baseLoadW[0];
+			if (result != null) {
+				for (var plan : result.plans().values()) {
+					plannedGridW += plan.powerPerSlotW()[0];
+				}
+			}
+
+			// References on the same quarter.
+			var refNoBatteryGridW = now.loadW() - pvAvailableW;
+			var refSelfGridW = refNoBatteryGridW;
+			var refSelfWear = 0.0;
+			var refSelfSoc = Double.NaN;
+			if (selfBattery != null) {
+				var executed = selfBattery.step(BatteryMode.ON, refNoBatteryGridW);
+				refSelfGridW += executed.chargeW();
+				refSelfWear = executed.degradationEur();
+				refSelfSoc = selfBattery.soc();
+			}
+
+			out.add(new Quarter(now.start(), now.loadW(), pvAvailableW, pvW, pvMode, batteryW, batteryMode, soc,
+					gridW, actualBuy, actualSell, cost(gridW, actualBuy, actualSell), degradation, plannedGridW,
+					result == null ? 0 : result.rounds(), refNoBatteryGridW,
+					cost(refNoBatteryGridW, actualBuy, actualSell), refSelfGridW,
+					cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc));
+		}
+		return out;
+	}
+
+	private static double cost(double gridW, double buy, double sell) {
+		var kwh = gridW * HOURS / 1000;
+		return kwh * (kwh >= 0 ? buy : sell);
+	}
+
+	/**
+	 * The spot prices the planner knows at quarter {@code t}: with day-ahead
+	 * knowledge, today's until 13:00 local and tomorrow's as well after; the
+	 * rest gets the fallback price.
+	 *
+	 * @param t       the current quarter's index
+	 * @param horizon the number of quarters planned
+	 * @return one value per quarter of the horizon
+	 */
+	double[] knownSpot(int t, int horizon) {
+		var sc = this.scenario;
+		var slots = sc.slots();
+		var now = slots.get(t).start();
+		Instant knownUntil;
+		if (sc.tariff().knowledge() == Scenario.PriceKnowledge.PERFECT) {
+			knownUntil = Instant.MAX;
+		} else {
+			var local = now.atZone(sc.zone());
+			var days = local.getHour() >= 13 ? 2 : 1;
+			knownUntil = local.toLocalDate().plusDays(days).atStartOfDay(sc.zone()).toInstant();
+		}
+		var out = new double[horizon];
+		var sum = 0.0;
+		var known = 0;
+		for (var h = 0; h < horizon; h++) {
+			var slot = slots.get(t + h);
+			if (slot.start().isBefore(knownUntil)) {
+				out[h] = slot.spotEurPerKwh();
+				sum += out[h];
+				known++;
+			} else {
+				out[h] = Double.NaN;
+			}
+		}
+		var fallback = sc.tariff().fallbackSpotEurPerKwh() != null ? sc.tariff().fallbackSpotEurPerKwh()
+				: known > 0 ? sum / known : 0;
+		for (var h = 0; h < horizon; h++) {
+			if (Double.isNaN(out[h])) {
+				out[h] = fallback;
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * The consumption forecast at quarter {@code t}: only from what has
+	 * already happened (the same quarter of earlier days), unless the
+	 * scenario asks for a perfect or a flat forecast.
+	 *
+	 * @param t       the current quarter's index
+	 * @param horizon the number of quarters planned
+	 * @return one value per quarter of the horizon
+	 */
+	double[] loadForecast(int t, int horizon) {
+		var sc = this.scenario;
+		var slots = sc.slots();
+		var planning = sc.planning();
+		var out = new double[horizon];
+		for (var h = 0; h < horizon; h++) {
+			out[h] = switch (planning.loadForecast()) {
+			case PERFECT -> slots.get(t + h).loadW();
+			case FLAT -> planning.flatLoadW();
+			case PREVIOUS_DAYS -> {
+				var sum = 0.0;
+				var n = 0;
+				for (var d = 1; d <= planning.loadForecastDays(); d++) {
+					var i = t + h - d * 96;
+					if (i >= 0 && i < t) {
+						sum += slots.get(i).loadW();
+						n++;
+					}
+				}
+				yield n > 0 ? sum / n : planning.flatLoadW();
+			}
+			};
+		}
+		return out;
+	}
+
+	/**
+	 * The PV forecast at quarter {@code t}.
+	 *
+	 * @param t       the current quarter's index
+	 * @param horizon the number of quarters planned
+	 * @return one value per quarter of the horizon
+	 */
+	double[] pvForecast(int t, int horizon) {
+		var sc = this.scenario;
+		var out = new double[horizon];
+		for (var h = 0; h < horizon; h++) {
+			var slot = sc.slots().get(t + h);
+			out[h] = sc.planning().pvForecast() == Scenario.PvForecast.COLUMN && slot.pvForecastW() != null
+					? slot.pvForecastW()
+					: slot.pvW();
+		}
+		return out;
+	}
+}
