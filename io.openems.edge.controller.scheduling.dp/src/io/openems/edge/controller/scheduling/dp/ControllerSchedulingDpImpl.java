@@ -21,10 +21,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.openems.common.exceptions.OpenemsError.OpenemsNamedException;
+import io.openems.common.exceptions.OpenemsException;
 import io.openems.edge.common.component.AbstractOpenemsComponent;
 import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
 import io.openems.edge.scheduling.api.PlanableController;
+import io.openems.edge.scheduling.planning.DpArbitration;
+import io.openems.edge.scheduling.planning.PlanningException;
 import io.openems.edge.timeofusetariff.api.TariffManager;
 import io.openems.edge.timeofusetariff.api.TimeOfUsePrices;
 
@@ -134,9 +137,14 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		var baseLoadW = new double[priceEurPerKwh.length];
 		Arrays.fill(baseLoadW, this.config.baseLoadW());
 
-		var result = DpArbitration.runDetailed(resources, priceEurPerKwh, sellPriceEurPerKwh, availableCapacityW,
-				availableExportCapacityW, baseLoadW, this.config.maxRounds(),
-				this.config.convergenceThresholdFraction());
+		DpArbitration.Result result;
+		try {
+			result = DpArbitration.runDetailed(List.copyOf(resources), priceEurPerKwh, sellPriceEurPerKwh,
+					availableCapacityW, availableExportCapacityW, baseLoadW, this.config.maxRounds(),
+					this.config.convergenceThresholdFraction());
+		} catch (PlanningException e) {
+			throw new OpenemsException(e.getMessage());
+		}
 		if (this.config.logPlan()) {
 			this.logInfo(this.log, PlanTable.format(currentSlotStart(now), ZoneId.systemDefault(), priceEurPerKwh,
 					sellPriceEurPerKwh, this.config.baseLoadW(), result));

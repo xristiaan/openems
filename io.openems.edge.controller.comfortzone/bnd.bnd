@@ -11,6 +11,7 @@ Bundle-Version: 1.0.0.${tstamp}
 	io.openems.edge.hvac.api,\
 	io.openems.edge.predictor.api,\
 	io.openems.edge.scheduling.algorithm,\
+	io.openems.edge.scheduling.planning,\
 	io.openems.edge.scheduling.api,\
 	io.openems.edge.thermometer.api,\
 

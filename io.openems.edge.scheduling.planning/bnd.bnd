@@ -1,0 +1,16 @@
+Bundle-Name: EnergyPro Scheduling Planning (OpenEMS-free planners and arbitration)
+Bundle-Vendor: EnergyPro
+Bundle-License: https://opensource.org/licenses/EPL-2.0
+Bundle-Version: 1.0.0.${tstamp}
+
+# Plain Java, like io.openems.edge.scheduling.algorithm: the Plan-able
+# resource contract, the DP arbitration across resources, and (from step 2 on)
+# each resource's planning. The OpenEMS controllers on the Pi and the
+# command-line simulator run this same code, so a simulation steers exactly as
+# the real EMS does. osgi.annotation is build-time package-export metadata only.
+-buildpath: \
+	osgi.annotation;version='8.1.0',\
+	io.openems.edge.scheduling.algorithm,\
+
+-testpath: \
+	${testpath}

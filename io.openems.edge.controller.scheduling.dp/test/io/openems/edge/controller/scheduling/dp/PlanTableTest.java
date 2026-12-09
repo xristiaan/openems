@@ -10,7 +10,9 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
-import io.openems.edge.scheduling.api.PlanSummary;
+import io.openems.edge.scheduling.planning.DpArbitration;
+import io.openems.edge.scheduling.planning.PlanSummary;
+
 
 class PlanTableTest {
 

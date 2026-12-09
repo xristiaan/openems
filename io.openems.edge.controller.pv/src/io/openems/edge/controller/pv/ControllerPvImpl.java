@@ -6,7 +6,6 @@ import static org.osgi.service.component.annotations.ReferencePolicyOption.GREED
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -32,15 +31,14 @@ import io.openems.edge.predictor.api.manager.PredictorManager;
 import io.openems.edge.predictor.api.prediction.Prediction;
 import io.openems.edge.pvinverter.api.ManagedSymmetricPvInverter;
 import io.openems.edge.scheduling.algorithm.ExecutionPlan;
-import io.openems.edge.scheduling.algorithm.ExecutionPlanCalculator;
-import io.openems.edge.scheduling.algorithm.PlanTableBuilder;
-import io.openems.edge.scheduling.algorithm.PlanableResourceModel;
-import io.openems.edge.scheduling.algorithm.SlotTarget;
-import io.openems.edge.scheduling.algorithm.StateBuckets;
-import io.openems.edge.scheduling.algorithm.TargetSetpointResolver;
 import io.openems.edge.scheduling.algorithm.TimeSlot;
-import io.openems.edge.scheduling.api.PlanSummary;
 import io.openems.edge.scheduling.api.PlanableController;
+import io.openems.edge.scheduling.planning.PlanSummary;
+import io.openems.edge.scheduling.planning.PlanningException;
+import io.openems.edge.scheduling.planning.pv.PvMode;
+import io.openems.edge.scheduling.planning.pv.PvPhysics;
+import io.openems.edge.scheduling.planning.pv.PvPhysicsConfig;
+import io.openems.edge.scheduling.planning.pv.PvPlanning;
 
 /**
  * The PV Controller: a Plan-able Controller for a PV inverter, and a
@@ -64,18 +62,6 @@ import io.openems.edge.scheduling.api.PlanableController;
 )
 public class ControllerPvImpl extends AbstractOpenemsComponent
 		implements ControllerPv, PlanableController, Controller, OpenemsComponent {
-
-	// Stateless: one bucket is enough — the next slot never depends on this
-	// slot's output.
-	private static final StateBuckets STATELESS = new StateBuckets(0, 0, 1);
-
-	// Candidate order breaks cost ties: with nothing to gain either way
-	// (e.g. no production at night), prefer not curtailing.
-	private static final PvMode[] MODES_IN_PREFERENCE_ORDER = { PvMode.ON, PvMode.BOOST, PvMode.FORCED,
-			PvMode.OFF };
-
-	/** Below this gap a budget counts as "not binding", in W. */
-	private static final double BUDGET_BINDING_TOLERANCE_W = 1;
 
 	@Reference
 	private ConfigurationAdmin cm;
@@ -151,38 +137,19 @@ public class ControllerPvImpl extends AbstractOpenemsComponent
 	}
 
 	@Override
-	public PlanSummary createPlan(List<TimeSlot> slots) throws OpenemsNamedException {
-		var physicsConfig = this.physicsConfig(slots.size());
-		var physics = new PvPhysics(physicsConfig);
-
-		// Deviation cost is 0 for PV (producing less than the limit because
-		// of clouds isn't a deviation) and there's no deadline: the energy
-		// price alone decides whether to curtail.
-		var targets = Collections.nCopies(slots.size(), SlotTarget.unconstrained());
-
-		var setpointW = this.setpointW();
-		TargetSetpointResolver<PvMode> resolver = (mode, slot) -> resolveTarget(mode, setpointW,
-				slots.get(slot).restOfSiteW());
-		var model = new PlanableResourceModel<>(MODES_IN_PREFERENCE_ORDER, STATELESS, new PvModeSwitchingMatrix(),
-				physics, resolver);
-
-		var table = PlanTableBuilder.build(model, slots, targets);
-		// currentState is ignored by the physics (stateless).
-		var plan = ExecutionPlanCalculator.walk(table, slots, targets, 0, this.priorMode, 0);
-		this.pendingRun = new PlannedRun(plan, List.copyOf(slots), physics, physicsConfig);
-
-		var slotHours = PvPhysics.SLOT_DURATION_SECONDS / 3600.0;
-		var slotCount = plan.slots().size();
-		var powerPerSlotW = new double[slotCount];
-		var costPerSlotEur = new double[slotCount];
-		var modePerSlot = new String[slotCount];
-		for (var i = 0; i < slotCount; i++) {
-			var plannedSlot = plan.slots().get(i);
-			powerPerSlotW[i] = plannedSlot.energyUsedWh() / slotHours;
-			costPerSlotEur[i] = plannedSlot.costEur();
-			modePerSlot[i] = plannedSlot.mode().name();
+	public PlanSummary createPlan(List<TimeSlot> slots) throws PlanningException {
+		try {
+			return this.createPlanFromState(slots);
+		} catch (OpenemsNamedException e) {
+			throw new PlanningException(e);
 		}
-		return new PlanSummary(powerPerSlotW, costPerSlotEur, modePerSlot, null);
+	}
+
+	private PlanSummary createPlanFromState(List<TimeSlot> slots) throws OpenemsNamedException {
+		var physicsConfig = this.physicsConfig(slots.size());
+		var result = PvPlanning.plan(slots, physicsConfig, this.setpointW(), this.priorMode);
+		this.pendingRun = new PlannedRun(result.plan(), List.copyOf(slots), result.physics(), physicsConfig);
+		return result.summary();
 	}
 
 	@Override
@@ -231,7 +198,7 @@ public class ControllerPvImpl extends AbstractOpenemsComponent
 			var plannedSlot = this.activeRun.plan().slots().get(slotIndex);
 			this.priorMode = plannedSlot.mode();
 			this.channel(ControllerPv.ChannelId.PLANNED_MODE).setNextValue(plannedSlot.mode().name());
-			plannerLimitW = commandLimitW(this.activeRun.physics(), this.activeRun.physicsConfig(),
+			plannerLimitW = PvPlanning.commandLimitW(this.activeRun.physics(), this.activeRun.physicsConfig(),
 					plannedSlot.mode(), this.activeRun.slots().get(slotIndex).availablePowerW(),
 					plannedSlot.targetSetpoint(), slotIndex);
 		} else {
@@ -253,49 +220,6 @@ public class ControllerPvImpl extends AbstractOpenemsComponent
 		this.channel(ControllerPv.ChannelId.COMMANDED_LIMIT).setNextValue(commandW);
 		this.channel(ControllerPv.ChannelId.COMMAND_SOURCE).setNextValue(this.limiter.lastSource().name());
 		this.pvInverter.getActivePowerLimitChannel().setNextWriteValue(commandW);
-	}
-
-	/**
-	 * The planner's limit to command for a planned slot. Same as the
-	 * physics' {@code P_limit}, except that the budget only limits the
-	 * command when it is actually binding (below the forecast): a budget that
-	 * merely equals the forecast must not curtail real production when the
-	 * forecast turns out too low.
-	 *
-	 * @param physics         the physics the plan was made with
-	 * @param physicsConfig   its configuration, including the forecast
-	 * @param mode            the planned mode
-	 * @param budgetW         the slot's budget (negative)
-	 * @param targetSetpointW the planned set-point, or null
-	 * @param slot            the slot index
-	 * @return the limit to command, in W
-	 */
-	static double commandLimitW(PvPhysics physics, PvPhysicsConfig physicsConfig, PvMode mode, double budgetW,
-			Double targetSetpointW, int slot) {
-		var binding = Math.abs(budgetW) < physicsConfig.availableW(slot) - BUDGET_BINDING_TOLERANCE_W;
-		return physics.limitW(mode, binding ? budgetW : Double.MAX_VALUE, targetSetpointW);
-	}
-
-	/**
-	 * Resolves the set-point a mode's physics uses: nothing in OFF; otherwise
-	 * the optional external set-point, honoured in ON/BOOST. FORCED without
-	 * one follows the site: produce only what the rest of the site consumes,
-	 * so nothing is exported (the physics still keeps at least P_min).
-	 *
-	 * @param mode        the candidate mode
-	 * @param setpointW   the external set-point, or null
-	 * @param restOfSiteW the rest of the site's grid power in the slot,
-	 *                        import-positive
-	 * @return the set-point (production negative), or null
-	 */
-	static Double resolveTarget(PvMode mode, Double setpointW, double restOfSiteW) {
-		if (mode == PvMode.OFF) {
-			return null;
-		}
-		if (mode == PvMode.FORCED && setpointW == null) {
-			return -Math.max(0, restOfSiteW);
-		}
-		return setpointW;
 	}
 
 	private PvPhysicsConfig physicsConfig(int slotCount) {

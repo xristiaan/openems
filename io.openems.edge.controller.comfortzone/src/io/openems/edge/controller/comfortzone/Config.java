@@ -4,6 +4,7 @@ import org.osgi.service.metatype.annotations.AttributeDefinition;
 import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
 import io.openems.edge.hvac.api.HvacMode;
+import io.openems.edge.scheduling.planning.zone.DeviceType;
 
 @ObjectClassDefinition(//
 		name = "Controller Comfort Zone", //

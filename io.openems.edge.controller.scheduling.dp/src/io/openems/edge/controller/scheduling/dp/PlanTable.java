@@ -6,7 +6,8 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
-import io.openems.edge.scheduling.api.PlanSummary;
+import io.openems.edge.scheduling.planning.DpArbitration;
+import io.openems.edge.scheduling.planning.PlanSummary;
 
 /**
  * Formats an arbitration result as a plain-text table, one row per slot: the

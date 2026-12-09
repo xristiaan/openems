@@ -12,6 +12,7 @@ Bundle-Version: 1.0.0.${tstamp}
 	io.openems.edge.predictor.api,\
 	io.openems.edge.pvinverter.api,\
 	io.openems.edge.scheduling.algorithm,\
+	io.openems.edge.scheduling.planning,\
 	io.openems.edge.scheduling.api,\
 
 -testpath: \

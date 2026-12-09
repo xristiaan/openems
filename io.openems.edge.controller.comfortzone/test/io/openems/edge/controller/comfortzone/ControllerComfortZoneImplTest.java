@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import io.openems.edge.controller.comfortzone.ControllerComfortZoneImpl.Command;
 import io.openems.edge.hvac.api.HvacMode;
+import io.openems.edge.scheduling.planning.zone.ComfortZoneMode;
 
 class ControllerComfortZoneImplTest {
 

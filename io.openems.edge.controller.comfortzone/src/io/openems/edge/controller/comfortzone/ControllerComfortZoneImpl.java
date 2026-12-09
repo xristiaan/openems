@@ -33,11 +33,16 @@ import io.openems.edge.hvac.api.HvacMode;
 import io.openems.edge.predictor.api.manager.PredictorManager;
 import io.openems.edge.predictor.api.prediction.Prediction;
 import io.openems.edge.scheduling.algorithm.ExecutionPlan;
-import io.openems.edge.scheduling.algorithm.ExecutionPlanCalculator;
-import io.openems.edge.scheduling.algorithm.PlanTableBuilder;
 import io.openems.edge.scheduling.algorithm.TimeSlot;
-import io.openems.edge.scheduling.api.PlanSummary;
 import io.openems.edge.scheduling.api.PlanableController;
+import io.openems.edge.scheduling.planning.PlanSummary;
+import io.openems.edge.scheduling.planning.PlanningException;
+import io.openems.edge.scheduling.planning.zone.ComfortZoneMode;
+import io.openems.edge.scheduling.planning.zone.Efficiency;
+import io.openems.edge.scheduling.planning.zone.ZoneModeSwitchingMatrix;
+import io.openems.edge.scheduling.planning.zone.ZonePhysicsConfig;
+import io.openems.edge.scheduling.planning.zone.ZonePlanning;
+import io.openems.edge.scheduling.planning.zone.ZoneSchedule;
 import io.openems.edge.thermometer.api.Thermometer;
 
 /**
@@ -126,7 +131,15 @@ public class ControllerComfortZoneImpl extends AbstractOpenemsComponent
 	}
 
 	@Override
-	public PlanSummary createPlan(List<TimeSlot> slots) throws OpenemsNamedException {
+	public PlanSummary createPlan(List<TimeSlot> slots) throws PlanningException {
+		try {
+			return this.createPlanFromState(slots);
+		} catch (OpenemsNamedException e) {
+			throw new PlanningException(e);
+		}
+	}
+
+	private PlanSummary createPlanFromState(List<TimeSlot> slots) throws OpenemsNamedException {
 		var slotCount = slots.size();
 		var planning = this.planning(slotStart(Instant.now()), slotCount);
 		if (planning == null) {
@@ -135,24 +148,9 @@ public class ControllerComfortZoneImpl extends AbstractOpenemsComponent
 			return new PlanSummary(new double[slotCount], new double[slotCount]);
 		}
 		var roomC = this.room.getTemperatureChannel().value().getOrError() / 10.0;
-
-		var targets = planning.targets(slotCount);
-		var table = PlanTableBuilder.build(planning.model(slots), slots, targets);
-		var plan = ExecutionPlanCalculator.walk(table, slots, targets, roomC, this.priorMode, 0);
-		this.pendingPlan = plan;
-
-		var powerW = new double[slotCount];
-		var costEur = new double[slotCount];
-		var modes = new String[slotCount];
-		var endC = new double[slotCount];
-		for (var i = 0; i < slotCount; i++) {
-			var slot = plan.slots().get(i);
-			powerW[i] = slot.energyUsedWh() / TimeSlot.DURATION_HOURS;
-			costEur[i] = slot.costEur();
-			modes[i] = slot.mode().name();
-			endC[i] = slot.endState();
-		}
-		return new PlanSummary(powerW, costEur, modes, endC);
+		var result = planning.plan(slots, roomC, this.priorMode);
+		this.pendingPlan = result.plan();
+		return result.summary();
 	}
 
 	@Override
@@ -301,7 +299,7 @@ public class ControllerComfortZoneImpl extends AbstractOpenemsComponent
 			return null;
 		}
 		var config = this.config;
-		var physics = new ZonePhysicsConfig(config.hvacMode(), config.thermalCapacityKwhPerK(),
+		var physics = new ZonePhysicsConfig(config.hvacMode() != HvacMode.COOL, config.thermalCapacityKwhPerK(),
 				config.transmissionWPerK(), config.nominalPowerW(), config.maxPowerW(), config.minTemperature(),
 				config.maxTemperature(), this.efficiency, this.outdoorForecastC(slotCount));
 		var matrix = new ZoneModeSwitchingMatrix(config.deviceType(), config.startCostEur(), config.minOnSlots(),
