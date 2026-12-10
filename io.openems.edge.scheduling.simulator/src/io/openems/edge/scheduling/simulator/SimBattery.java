@@ -64,14 +64,26 @@ final class SimBattery implements PlanableResource {
 	}
 
 	/**
-	 * Executes the first slot of the last plan against the actual residual.
+	 * Executes the first slot of the last plan: in FORCED with grid charging
+	 * the planned move, otherwise picking up the actual residual.
 	 *
 	 * @param residualW the site's grid power without the battery,
 	 *                      import-positive
 	 * @return what happened
 	 */
 	Executed execute(double residualW) {
-		var mode = this.lastPlan == null ? BatteryMode.OFF : this.lastPlan.plan().slots().get(0).mode();
+		if (this.lastPlan == null) {
+			return this.step(BatteryMode.OFF, residualW);
+		}
+		var planned = this.lastPlan.plan().slots().get(0);
+		var mode = planned.mode();
+		if (this.settings.physics().gridCharging() && (mode == BatteryMode.FORCED || mode == BatteryMode.FORCED_BOOST)) {
+			// Grid charging: the planned move, whatever the actual residual.
+			var result = this.physics.apply(this.soc, mode, 0, 0, planned.targetSetpoint());
+			this.soc = result.nextState();
+			this.priorMode = mode;
+			return new Executed(mode, result.energyUsedWh() / TimeSlot.DURATION_HOURS, result.deviceCostEur());
+		}
 		return this.step(mode, residualW);
 	}
 

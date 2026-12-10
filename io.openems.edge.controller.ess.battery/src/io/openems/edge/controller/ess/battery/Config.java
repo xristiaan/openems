@@ -69,6 +69,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Degradation cost, boost multiplier", description = "c_deg_boost: multiplier applied to the degradation cost when the operating C-rate is at or above 0.5C.")
 	double degradationCostBoostMultiplier() default 2.0;
 
+	@AttributeDefinition(name = "Grid charging", description = "Grid arbitrage: FORCED/FORCED_BOOST charge from the grid to the top of their SoC band (or move to the set-point, also discharging to the grid) when prices make it worth it, independent of the site's surplus. Off: the battery only absorbs surplus and provides shortfall.")
+	boolean gridCharging() default true;
+
 	@AttributeDefinition(name = "Deviation cost", description = "comfort_cost: cost of 1 kWh of deviation from the target per slot, in Euro per kWh.")
 	double deviationCostEurPerKwh() default 0.05;
 

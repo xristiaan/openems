@@ -199,7 +199,9 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		var essActivePower = this.ess.getActivePower().get();
 		var gridActivePower = this.sum.getGridActivePower().get();
 		var soc = this.ess.getSoc().get();
-		if (this.setpointSoc() != null || essActivePower == null || gridActivePower == null || soc == null) {
+		var forced = this.config.gridCharging() && (mode == BatteryMode.FORCED || mode == BatteryMode.FORCED_BOOST);
+		if (forced || this.setpointSoc() != null || essActivePower == null || gridActivePower == null
+				|| soc == null) {
 			return plannedEssPowerW;
 		}
 		var physics = new BatteryPhysics(this.physicsConfig());
@@ -223,7 +225,8 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 				this.config.cRateForcedCharge(), this.config.cRateForcedDischarge(), //
 				this.config.cRateForcedBoostCharge(), this.config.cRateForcedBoostDischarge(), //
 				this.config.chargeEfficiency(), this.config.dischargeEfficiency(), //
-				this.config.degradationCostEurPerKwh(), this.config.degradationCostBoostMultiplier());
+				this.config.degradationCostEurPerKwh(), this.config.degradationCostBoostMultiplier(), //
+				this.config.gridCharging());
 	}
 
 	/**

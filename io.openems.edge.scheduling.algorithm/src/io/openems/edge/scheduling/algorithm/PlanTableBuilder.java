@@ -81,7 +81,7 @@ public final class PlanTableBuilder<M extends Enum<M>> {
 		return table;
 	}
 
-	private static <M extends Enum<M>> M[] candidatesFor(M[] modes, ModeSwitchingMatrix<M> matrix, M priorMode,
+	static <M extends Enum<M>> M[] candidatesFor(M[] modes, ModeSwitchingMatrix<M> matrix, M priorMode,
 			int lock) {
 		if (lock > 0) {
 			// Locked in: the only legal choice is to continue the prior mode.
@@ -94,7 +94,11 @@ public final class PlanTableBuilder<M extends Enum<M>> {
 				.toArray(size -> java.util.Arrays.copyOf(modes, size));
 	}
 
-	private static <M extends Enum<M>> double costOf(PlanableResourceModel<M> model, TimeSlot timeSlot,
+	// The total cost of running the candidate in the slot from stateValue: the
+	// slot's own cost plus the cost-to-go of the state it ends in, interpolated
+	// between buckets (or minus the terminal value after the last slot). Also
+	// used by the forward walk, at the true state.
+	static <M extends Enum<M>> double costOf(PlanableResourceModel<M> model, TimeSlot timeSlot,
 			SlotTarget target, PlanTable<M> table, int slot, int slotCount, double stateValue, M priorMode, int lock,
 			M candidate) {
 		var targetSetpoint = model.targetSetpointResolver().resolve(candidate, slot);
@@ -105,10 +109,10 @@ public final class PlanTableBuilder<M extends Enum<M>> {
 				result);
 
 		var newLock = ModeLock.next(model.switchingMatrix(), priorMode, lock, candidate);
-		var nextBucket = model.buckets().indexOf(result.nextState());
 		var costToGo = slot == slotCount - 1 //
 				? -model.terminalValue().valueEur(result.nextState())
-				: table.get(slot + 1, nextBucket, candidate, newLock).costToGo();
+				: model.buckets().interpolate(result.nextState(),
+						bucket -> table.get(slot + 1, bucket, candidate, newLock).costToGo());
 
 		return slotCost + costToGo;
 	}

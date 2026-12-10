@@ -10,6 +10,10 @@ class BatteryPhysicsTest {
 	private static final double CAPACITY_WH = 10_000;
 
 	private static BatteryPhysics physics() {
+		return physics(false);
+	}
+
+	private static BatteryPhysics physics(boolean gridCharging) {
 		return new BatteryPhysics(new BatteryPhysicsConfig(//
 				CAPACITY_WH, //
 				0.20, 0.80, //
@@ -19,7 +23,7 @@ class BatteryPhysicsTest {
 				0.25, 0.50, //
 				0.50, 1.00, //
 				0.95, 0.95, //
-				0.10, 2.0));
+				0.10, 2.0, gridCharging));
 	}
 
 	@Test
@@ -156,5 +160,30 @@ class BatteryPhysicsTest {
 		var capped = physics().apply(0.50, BatteryMode.ON, 0, 500, 0.80);
 
 		assertTrue(capped.energyUsedWh() < uncapped.energyUsedWh());
+	}
+
+	@Test
+	void withGridChargingForcedChargesToTheTopOfItsBandWhateverTheBudget() {
+		// A shortfall budget (-2 kW), yet FORCED charges from the grid at 0.25C.
+		var result = physics(true).apply(0.50, BatteryMode.FORCED, 0, -2_000, null);
+		assertEquals(2_500 * 0.25, result.energyUsedWh(), 1e-6);
+		assertEquals(0.50 + 2_500 * 0.25 * 0.95 / CAPACITY_WH, result.nextState(), 1e-9);
+		// ... and stops at the top of the NORMAL band (FORCED_BOOST: SAFE band).
+		assertEquals(0.80, physics(true).apply(0.79, BatteryMode.FORCED, 0, 0, null).nextState(), 1e-9);
+		assertEquals(0.90, physics(true).apply(0.89, BatteryMode.FORCED_BOOST, 0, 0, null).nextState(), 1e-9);
+	}
+
+	@Test
+	void withGridChargingForcedFollowsASetpointDownwardsToo() {
+		// Discharging to the grid towards a set-point, at FORCED's 0.5C.
+		var result = physics(true).apply(0.70, BatteryMode.FORCED, 0, 3_000, 0.40);
+		assertEquals(-5_000 * 0.25, result.energyUsedWh(), 1e-6);
+		assertTrue(result.nextState() < 0.70);
+	}
+
+	@Test
+	void withoutGridChargingForcedStillFollowsTheBudget() {
+		var result = physics(false).apply(0.50, BatteryMode.FORCED, 0, -2_000, null);
+		assertTrue(result.energyUsedWh() < 0, "discharges into the shortfall");
 	}
 }

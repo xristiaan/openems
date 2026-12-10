@@ -1,11 +1,15 @@
 package io.openems.edge.scheduling.algorithm;
 
+import java.util.function.IntToDoubleFunction;
+
 /**
  * The discretization of continuous state (SoC, temperature) into buckets for
  * DP table indexing — "Min Bucket, Max Bucket, Bucket Size" input to
  * Calculate DP Table. Bucketing is for table lookup only; the forward walk
  * always advances the true continuous state, never a snapped bucket value,
- * so rounding error never compounds across slots.
+ * so rounding error never compounds across slots. A value between two
+ * buckets is interpolated linearly ({@link #interpolate}), so a state change
+ * smaller than half a bucket still counts.
  *
  * @param min  the lowest state value the table covers
  * @param max  the highest state value the table covers
@@ -44,5 +48,36 @@ public record StateBuckets(double min, double max, double size) {
 	 */
 	public double valueOf(int index) {
 		return this.min + index * this.size;
+	}
+
+	/**
+	 * Interpolates a per-bucket value (e.g. the cost-to-go) at a continuous
+	 * state: linearly between the two buckets around it, clamped to the
+	 * covered range. Where either neighbour is infinite (unreachable), the
+	 * nearest bucket's value is used instead.
+	 *
+	 * @param state   the continuous state value
+	 * @param valueAt the value of a bucket, by index
+	 * @return the interpolated value
+	 */
+	public double interpolate(double state, IntToDoubleFunction valueAt) {
+		var clamped = Math.max(this.min, Math.min(this.max, state));
+		var position = (clamped - this.min) / this.size;
+		var last = this.count() - 1;
+		var lower = Math.max(0, Math.min(last, (int) Math.floor(position)));
+		var upper = Math.min(last, lower + 1);
+		var weight = Math.max(0, Math.min(1, position - lower));
+		if (upper == lower || weight < 1e-9) {
+			return valueAt.applyAsDouble(lower);
+		}
+		if (weight > 1 - 1e-9) {
+			return valueAt.applyAsDouble(upper);
+		}
+		var a = valueAt.applyAsDouble(lower);
+		var b = valueAt.applyAsDouble(upper);
+		if (Double.isInfinite(a) || Double.isInfinite(b)) {
+			return valueAt.applyAsDouble(this.indexOf(state));
+		}
+		return a + (b - a) * weight;
 	}
 }

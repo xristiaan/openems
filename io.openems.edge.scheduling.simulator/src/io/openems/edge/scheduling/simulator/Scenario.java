@@ -208,7 +208,8 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				num(b, "cRateForcedCharge", 0.25), num(b, "cRateForcedDischarge", 0.5), //
 				num(b, "cRateForcedBoostCharge", 0.5), num(b, "cRateForcedBoostDischarge", 1.0), //
 				num(b, "chargeEfficiency", 0.95), num(b, "dischargeEfficiency", 0.95), //
-				num(b, "degradationCostEurPerKwh", 0.03), num(b, "degradationCostBoostMultiplier", 2.0));
+				num(b, "degradationCostEurPerKwh", 0.03), num(b, "degradationCostBoostMultiplier", 2.0), //
+				!b.has("gridCharging") || b.get("gridCharging").getAsBoolean());
 		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwh", 0.05),
 				num(b, "endOfHorizonValueFactor", 1.0));
 		return new Battery(settings, num(b, "initialSoc", 0.5));

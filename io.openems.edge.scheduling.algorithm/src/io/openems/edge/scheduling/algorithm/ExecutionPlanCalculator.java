@@ -5,11 +5,11 @@ import java.util.List;
 
 /**
  * Calculate Execution Plan: the forward walk. Starts from the real measured
- * current state and follows the table's {@code bestMode} at each step,
- * always advancing the <em>true continuous</em> state returned by the
- * State-Transition Function — never the rounded bucket — so rounding error
- * never compounds across slots. The bucket is used only to look up each
- * slot's table cell.
+ * current state and, at each step, picks the mode with the lowest slot cost
+ * plus cost-to-go evaluated at the <em>true continuous</em> state
+ * (interpolated between the table's buckets), then advances that true state
+ * through the State-Transition Function — never a rounded bucket — so
+ * rounding error never compounds across slots.
  */
 public final class ExecutionPlanCalculator {
 
@@ -43,9 +43,23 @@ public final class ExecutionPlanCalculator {
 		var lock = lockRemaining;
 
 		for (var slot = 0; slot < table.slotCount(); slot++) {
-			var bucket = model.buckets().indexOf(state);
-			var cell = table.get(slot, bucket, priorMode, lock);
-			var mode = cell.bestMode();
+			// Choose at the true state, not the nearest bucket's choice: the
+			// slot's own cost plus the interpolated cost-to-go, with the same
+			// candidates and tie order as the backward pass.
+			M mode = null;
+			var best = Double.POSITIVE_INFINITY;
+			for (var candidate : PlanTableBuilder.candidatesFor(model.modes(), model.switchingMatrix(), priorMode,
+					lock)) {
+				var total = PlanTableBuilder.costOf(model, slots.get(slot), targets.get(slot), table, slot,
+						table.slotCount(), state, priorMode, lock, candidate);
+				if (total < best) {
+					best = total;
+					mode = candidate;
+				}
+			}
+			if (mode == null) {
+				mode = table.get(slot, model.buckets().indexOf(state), priorMode, lock).bestMode();
+			}
 
 			var targetSetpoint = model.targetSetpointResolver().resolve(mode, slot);
 			var timeSlot = slots.get(slot);

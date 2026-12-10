@@ -59,7 +59,7 @@ Every setting has a default (the controllers' defaults); only `slots` is require
     "cRateForcedCharge": 0.25, "cRateForcedDischarge": 0.5,
     "cRateForcedBoostCharge": 0.5, "cRateForcedBoostDischarge": 1.0,
     "chargeEfficiency": 0.95, "dischargeEfficiency": 0.95,
-    "degradationCostEurPerKwh": 0.03, "degradationCostBoostMultiplier": 2.0,
+    "degradationCostEurPerKwh": 0.03, "degradationCostBoostMultiplier": 2.0, "gridCharging": true,
     "deviationCostEurPerKwh": 0.05, "endOfHorizonValueFactor": 1.0
   },
   "pv": { "inverterRatedW": 4000, "pFracMin": 0.05, "pFracMax": 1.0, "curtailmentSupported": true },
@@ -70,6 +70,9 @@ Every setting has a default (the controllers' defaults); only `slots` is require
 ```
 
 - Leave out `battery` or `pv` for a site without one.
+- `gridCharging`: in FORCED/FORCED_BOOST the battery charges from the grid to the top of its
+  band (grid arbitrage), executed as planned whatever the actual residual; `false` limits it
+  to absorbing surplus and providing shortfall.
 - `slots` must be consecutive quarters. `loadW` is the site's own consumption without
   battery and PV; `pvW` what PV could produce uncurtailed.
 - Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`; a negative `add` on `sell` is

@@ -41,13 +41,25 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 	 * follows that for the whole slot, at the mode's C-rate and within the
 	 * mode's SoC band. A set-point is honoured only in the budget's
 	 * direction: the battery stops on reaching it, and stays idle if it lies
-	 * the other way. FORCED/FORCED_BOOST without a set-point behave like
-	 * ON/BOOST, so the planner only picks them when a set-point makes them
-	 * differ.
+	 * the other way.
+	 *
+	 * <p>
+	 * With grid charging (see {@link BatteryPhysicsConfig#gridCharging()}),
+	 * FORCED/FORCED_BOOST don't follow the budget: they move to the set-point,
+	 * or without one to the top of their band (charging from the grid), at
+	 * their own C-rate and in whichever direction that is. Without grid
+	 * charging they behave like ON/BOOST when there is no set-point.
 	 */
 	@Override
 	public StateTransitionResult apply(double currentSoc, BatteryMode mode, int slot, double availablePowerW,
 			Double targetSoc) {
+		if (this.config.gridCharging() && (mode == BatteryMode.FORCED || mode == BatteryMode.FORCED_BOOST)) {
+			var target = targetSoc != null ? targetSoc : this.socBand(mode).max();
+			if (Math.abs(target - currentSoc) < 1e-9) {
+				return new StateTransitionResult(0, currentSoc);
+			}
+			return this.move(currentSoc, mode, target > currentSoc, Double.MAX_VALUE, target);
+		}
 		if (availablePowerW == 0) {
 			return new StateTransitionResult(0, currentSoc);
 		}
@@ -58,7 +70,13 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 			return new StateTransitionResult(0, currentSoc);
 		}
 		var effectiveMode = targetSoc == null ? withoutSetpoint(mode) : mode;
+		return this.move(currentSoc, effectiveMode, charging, Math.abs(availablePowerW), targetSoc);
+	}
 
+	// One slot of moving the SoC in one direction: at the mode's C-rate, at
+	// most maxPowerW, stopping at the set-point or the mode's band.
+	private StateTransitionResult move(double currentSoc, BatteryMode effectiveMode, boolean charging,
+			double maxPowerW, Double targetSoc) {
 		var cRate = this.cRate(effectiveMode, charging);
 		if (cRate == 0) {
 			// OFF, or any mode with zero rate in this direction: nothing moves.
@@ -67,7 +85,7 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 
 		var chargeDirection = charging ? 1 : -1;
 		var capacityWh = this.config.nominalCapacityWh();
-		var pW = Math.min(Math.abs(availablePowerW), capacityWh * cRate);
+		var pW = Math.min(maxPowerW, capacityWh * cRate);
 		var efficiency = charging ? this.config.chargeEfficiency() : 1 / this.config.dischargeEfficiency();
 
 		var eCurrentWh = currentSoc * capacityWh;
