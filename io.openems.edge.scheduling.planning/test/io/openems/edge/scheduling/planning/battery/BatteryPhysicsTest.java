@@ -139,17 +139,17 @@ class BatteryPhysicsTest {
 	}
 
 	@Test
-	void boostCRateDoublesTheDegradationCost() {
-		// ON charges at 0.25C (below the 0.5C boost threshold); BOOST
-		// charges at 0.50C (at the threshold) for the same SoC move.
-		var on = physics().apply(0.50, BatteryMode.ON, 0, Double.MAX_VALUE, 0.51);
-		var boost = physics().apply(0.50, BatteryMode.BOOST, 0, Double.MAX_VALUE, 0.51);
+	void onlyAboveHalfCTheDegradationCostDoubles() {
+		// Discharging the same SoC move: ON at 0.25C, BOOST at 0.5C (the
+		// threshold itself, still normal wear), FORCED_BOOST at 1.0C (above
+		// it, double wear). Compare the cost per Wh moved.
+		var on = physics().apply(0.50, BatteryMode.ON, 0, -Double.MAX_VALUE, 0.49);
+		var boost = physics().apply(0.50, BatteryMode.BOOST, 0, -Double.MAX_VALUE, 0.49);
+		var forcedBoost = physics().apply(0.50, BatteryMode.FORCED_BOOST, 0, -Double.MAX_VALUE, 0.49);
 
-		// Boost moves roughly twice as much energy (double the C-rate) in
-		// the same capped 900s, so compare degradation cost per Wh moved.
 		var onCostPerWh = on.deviceCostEur() / Math.abs(on.energyUsedWh());
-		var boostCostPerWh = boost.deviceCostEur() / Math.abs(boost.energyUsedWh());
-		assertEquals(onCostPerWh * 2, boostCostPerWh, 1e-9);
+		assertEquals(onCostPerWh, boost.deviceCostEur() / Math.abs(boost.energyUsedWh()), 1e-9);
+		assertEquals(onCostPerWh * 2, forcedBoost.deviceCostEur() / Math.abs(forcedBoost.energyUsedWh()), 1e-9);
 	}
 
 	@Test

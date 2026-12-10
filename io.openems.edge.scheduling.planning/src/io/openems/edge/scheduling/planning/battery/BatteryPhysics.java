@@ -112,7 +112,7 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 		var newSoc = (eCurrentWh + eChangeWh) / capacityWh;
 
 		var degradationRate = this.config.degradationCostEurPerKwh()
-				* (cRate < BOOST_C_RATE_THRESHOLD ? 1 : this.config.degradationCostBoostMultiplier());
+				* (cRate <= BOOST_C_RATE_THRESHOLD ? 1 : this.config.degradationCostBoostMultiplier());
 		var deviceCostEur = Math.abs(eChangeWh) / 1000.0 * degradationRate;
 
 		return new StateTransitionResult(eConsumedWh, newSoc, deviceCostEur);
