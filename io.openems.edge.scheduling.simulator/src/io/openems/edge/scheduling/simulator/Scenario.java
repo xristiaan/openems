@@ -10,6 +10,8 @@ import com.google.gson.JsonObject;
 
 import io.openems.edge.scheduling.planning.battery.BatteryPhysicsConfig;
 import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
+import io.openems.edge.scheduling.planning.ev.EvPhysicsConfig;
+import io.openems.edge.scheduling.planning.ev.EvPlanning;
 
 /**
  * One simulation run: the site, its tariff, the planning settings and the
@@ -23,10 +25,11 @@ import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
  * @param planning the planning settings
  * @param battery  the battery, or null for none
  * @param pv       the PV system, or null for none
+ * @param ev       the car and its charging sessions, or null for none
  * @param slots    the quarter-hour profiles, consecutive
  */
 public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Planning planning, Battery battery,
-		Pv pv, List<Slot> slots) {
+		Pv pv, Ev ev, List<Slot> slots) {
 
 	/**
 	 * The grid connection.
@@ -138,11 +141,36 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	}
 
 	/**
+	 * The car on its charger.
+	 *
+	 * @param settings   its planning parameters
+	 * @param controlled whether the EMS plans its charging; false: it
+	 *                       charges at full power from plug-in, as in the
+	 *                       references
+	 * @param sessions   the charging sessions, in time order
+	 */
+	public record Ev(EvPlanning.Settings settings, boolean controlled, List<EvSession> sessions) {
+	}
+
+	/**
+	 * One charging session: the car is plugged in from {@code arrive} until
+	 * {@code depart}. The planner knows the departure and target from the
+	 * moment the car arrives (as set on the Home Automation Platform).
+	 *
+	 * @param arrive       when the car is plugged in
+	 * @param depart       when it leaves
+	 * @param socAtArrival its SoC when plugged in
+	 * @param targetSoc    the SoC wanted at the departure
+	 */
+	public record EvSession(Instant arrive, Instant depart, double socAtArrival, double targetSoc) {
+	}
+
+	/**
 	 * One quarter hour of the profiles.
 	 *
 	 * @param start         the start of the quarter
-	 * @param loadW         the site's own consumption (without battery and
-	 *                          PV), in W
+	 * @param loadW         the site's own consumption (without battery, PV
+	 *                          and the car), in W
 	 * @param pvW           what PV could produce uncurtailed, in W
 	 * @param spotEurPerKwh the spot price
 	 * @param pvForecastW   the PV forecast made the day before, or null
@@ -181,6 +209,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		final var battery = json.has("battery") && !json.get("battery").isJsonNull() ? battery(obj(json, "battery"))
 				: null;
 		final var pv = json.has("pv") && !json.get("pv").isJsonNull() ? pv(obj(json, "pv")) : null;
+		final var ev = json.has("ev") && !json.get("ev").isJsonNull() ? ev(obj(json, "ev")) : null;
 
 		var slots = new ArrayList<Slot>();
 		if (!json.has("slots")) {
@@ -195,7 +224,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 					num(s, "spotEurPerKwh", Double.NaN), forecast));
 		}
 		checkSlots(slots);
-		return new Scenario(name, zone, grid, tariff, planning, battery, pv, List.copyOf(slots));
+		return new Scenario(name, zone, grid, tariff, planning, battery, pv, ev, List.copyOf(slots));
 	}
 
 	private static Battery battery(JsonObject b) {
@@ -213,6 +242,28 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwh", 0.05),
 				num(b, "endOfHorizonValueFactor", 1.0));
 		return new Battery(settings, num(b, "initialSoc", 0.5));
+	}
+
+	private static Ev ev(JsonObject e) {
+		var physics = new EvPhysicsConfig(num(e, "capacityWh", 60_000), (int) num(e, "phases", 3),
+				num(e, "minCurrentA", 6), num(e, "maxCurrentA", 16), num(e, "voltageV", 230),
+				num(e, "chargeEfficiency", 0.9), num(e, "chargeLimitSoc", 1.0), num(e, "taperSoc", 0.9));
+		var settings = new EvPlanning.Settings(physics, num(e, "deadlineMissedCostEurPerKwh", 0.50),
+				num(e, "extraChargeValueFactor", 0.5), (int) num(e, "minSlotsInMode", 2), num(e, "startCostEur", 0));
+		var sessions = new ArrayList<EvSession>();
+		if (e.has("sessions")) {
+			for (JsonElement el : e.getAsJsonArray("sessions")) {
+				var s = el.getAsJsonObject();
+				var session = new EvSession(Instant.parse(str(s, "arrive", null)), Instant.parse(str(s, "depart", null)),
+						num(s, "socAtArrival", 0.3), num(s, "targetSoc", 0.8));
+				if (!session.depart().isAfter(session.arrive())) {
+					throw new IllegalArgumentException("EV session " + session.arrive() + " departs before it arrives");
+				}
+				sessions.add(session);
+			}
+		}
+		sessions.sort((a, b) -> a.arrive().compareTo(b.arrive()));
+		return new Ev(settings, !e.has("controlled") || e.get("controlled").getAsBoolean(), List.copyOf(sessions));
 	}
 
 	private static Pv pv(JsonObject p) {

@@ -16,6 +16,50 @@ class SimulationTest {
 	 * Two winter-ish days in Amsterdam time: 400 W load with an evening peak,
 	 * PV around noon, cheap nights and expensive evenings.
 	 */
+	private static JsonObject withCar(JsonObject json, boolean controlled) {
+		// Plugged in at 18:00 local with 30 %, leaving at 07:00 with 80 %.
+		var ev = new JsonObject();
+		ev.addProperty("capacityWh", 60000);
+		ev.addProperty("controlled", controlled);
+		var sessions = new JsonArray();
+		var session = new JsonObject();
+		session.addProperty("arrive", "2026-06-02T16:00:00Z");
+		session.addProperty("depart", "2026-06-03T05:00:00Z");
+		session.addProperty("socAtArrival", 0.3);
+		session.addProperty("targetSoc", 0.8);
+		sessions.add(session);
+		ev.add("sessions", sessions);
+		json.add("ev", ev);
+		return json;
+	}
+
+	@Test
+	void theCarChargesInTheCheapNightAndReachesItsTarget() throws Exception {
+		var sc = Scenario.parse(withCar(scenario(false, "perfect"), true));
+		var simulation = new Simulation(sc);
+		var quarters = simulation.run();
+		for (var q : quarters) {
+			assertEquals(q.loadW() - q.pvW() + q.evW() + q.batteryW(), q.gridW(), 1e-6);
+			var hour = q.start().atZone(sc.zone()).getHour();
+			if (hour >= 17 && hour < 21) {
+				assertEquals(0, q.evW(), 1e-9, "not in the expensive evening " + q.start());
+			}
+		}
+		var totals = simulation.evTotals();
+		assertTrue(totals.shortfallKwh() < 0.7, "target reached: " + totals);
+		assertTrue(totals.refChargedKwh() > 30, "the uncontrolled reference charges too: " + totals);
+		var summary = Report.summary(sc, quarters, totals);
+		assertTrue(summary.get("savingVsNoBatteryEur").getAsDouble() > 1, summary.toString());
+	}
+
+	@Test
+	void anUncontrolledCarIsTheReference() throws Exception {
+		var sc = Scenario.parse(withCar(scenario(false, "perfect"), false));
+		var simulation = new Simulation(sc);
+		var summary = Report.summary(sc, simulation.run(), simulation.evTotals());
+		assertEquals(0, summary.get("savingVsNoBatteryEur").getAsDouble(), 1e-9);
+	}
+
 	private static JsonObject scenario(boolean withBattery, String knowledge) {
 		var json = new JsonObject();
 		json.addProperty("name", "test");

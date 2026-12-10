@@ -29,7 +29,8 @@ Every quarter:
 3. Carry the state (SoC, modes) on to the next quarter.
 
 Two references run on the same profiles: **no battery** (and no curtailment) and
-**self-consumption** (battery always ON). The horizon shrinks at the end of the data, so
+**self-consumption** (battery always ON). In both the car (if any) charges uncontrolled: full
+power from plug-in until its target. The horizon shrinks at the end of the data, so
 the last day is planned with less look-ahead.
 
 ## Scenario
@@ -63,13 +64,24 @@ Every setting has a default (the controllers' defaults); only `slots` is require
     "deviationCostEurPerKwh": 0.05, "endOfHorizonValueFactor": 1.0
   },
   "pv": { "inverterRatedW": 4000, "pFracMin": 0.05, "pFracMax": 1.0, "curtailmentSupported": true },
+  "ev": {
+    "capacityWh": 60000, "phases": 3, "minCurrentA": 6, "maxCurrentA": 16, "voltageV": 230,
+    "chargeEfficiency": 0.9, "chargeLimitSoc": 1.0, "taperSoc": 0.9,
+    "deadlineMissedCostEurPerKwh": 0.5, "extraChargeValueFactor": 0.5, "minSlotsInMode": 2, "startCostEur": 0,
+    "controlled": true,
+    "sessions": [ { "arrive": "2026-12-01T17:00:00Z", "depart": "2026-12-02T06:30:00Z", "socAtArrival": 0.3, "targetSoc": 0.8 } ]
+  },
   "slots": [
     { "start": "2026-12-01T23:00:00Z", "loadW": 350, "pvW": 0, "spotEurPerKwh": 0.105, "pvForecastW": 0 }
   ]
 }
 ```
 
-- Leave out `battery` or `pv` for a site without one.
+- Leave out `battery`, `pv` or `ev` for a site without one.
+- `ev`: the car is planned (EV-Charging Controller's planning) only while a session is on; the
+  planner knows the departure and target from plug-in. `controlled: false` charges it at full
+  power from plug-in, as in the references. ON charges up to the target, BOOST beyond it (cheap
+  energy). The summary's `ev` gives the energy charged and the shortfall at the departures.
 - `gridCharging`: in FORCED/FORCED_BOOST the battery charges from the grid to the top of its
   band (grid arbitrage), executed as planned whatever the actual residual; `false` limits it
   to absorbing surplus and providing shortfall.

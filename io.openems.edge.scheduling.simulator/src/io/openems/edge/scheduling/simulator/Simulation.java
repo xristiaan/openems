@@ -20,7 +20,8 @@ import io.openems.edge.scheduling.planning.battery.BatteryMode;
  * <p>
  * Two references run along on the same profiles: the site without battery
  * (and without curtailment), and the battery doing plain self-consumption
- * (always ON: charge from surplus, discharge into shortfall).
+ * (always ON: charge from surplus, discharge into shortfall). In both the car
+ * charges uncontrolled: full power from plug-in until its target.
  */
 public final class Simulation {
 
@@ -64,12 +65,17 @@ public final class Simulation {
 	 * @param refSelfWearEur      the self-consumption reference: the
 	 *                                battery's wear cost
 	 * @param refSelfSoc          the self-consumption reference: SoC
+	 * @param evW                 the car's charging power, in W
+	 * @param evMode              the car's mode, or null without a car
+	 * @param evSoc               the car's SoC, or NaN without a car
+	 * @param refEvW              the references: the car's uncontrolled
+	 *                                charging power, in W
 	 */
 	public record Quarter(Instant start, double loadW, double pvAvailableW, double pvW, String pvMode,
 			double batteryW, String batteryMode, double soc, double gridW, double buyEurPerKwh,
 			double sellEurPerKwh, double costEur, double degradationEur, double plannedGridW, int rounds,
 			double refNoBatteryGridW, double refNoBatteryCostEur, double refSelfGridW, double refSelfCostEur,
-			double refSelfWearEur, double refSelfSoc) {
+			double refSelfWearEur, double refSelfSoc, double evW, String evMode, double evSoc, double refEvW) {
 	}
 
 	/**
@@ -80,13 +86,18 @@ public final class Simulation {
 	 */
 	public List<Quarter> run() throws PlanningException {
 		var sc = this.scenario;
-		var slots = sc.slots();
+		final var slots = sc.slots();
 		var battery = sc.battery() == null ? null : new SimBattery(sc.battery());
-		var selfBattery = sc.battery() == null ? null : new SimBattery(sc.battery());
+		final var selfBattery = sc.battery() == null ? null : new SimBattery(sc.battery());
 		var pv = sc.pv() == null ? null : new SimPv(sc.pv());
+		var ev = sc.ev() == null ? null : new SimEv(sc.ev(), !sc.ev().controlled());
+		final var refEv = sc.ev() == null ? null : new SimEv(sc.ev(), true);
 		var resources = new ArrayList<PlanableResource>();
 		if (pv != null) {
 			resources.add(pv);
+		}
+		if (ev != null && sc.ev().controlled()) {
+			resources.add(ev);
 		}
 		if (battery != null) {
 			resources.add(battery);
@@ -112,6 +123,10 @@ public final class Simulation {
 			if (pv != null) {
 				pv.setForecast(this.pvForecast(t, horizon));
 			}
+			if (ev != null) {
+				ev.update(now.start());
+				refEv.update(now.start());
+			}
 
 			DpArbitration.Result result = null;
 			if (!resources.isEmpty()) {
@@ -131,18 +146,29 @@ public final class Simulation {
 				pvW = executed.producedW();
 				pvMode = executed.mode().name();
 			}
+			var evW = 0.0;
+			String evMode = null;
+			var evSoc = Double.NaN;
+			var refEvW = 0.0;
+			if (ev != null) {
+				var executed = ev.execute();
+				evW = executed.powerW();
+				evMode = executed.mode() == null ? null : executed.mode().name();
+				evSoc = executed.soc();
+				refEvW = refEv.execute().powerW();
+			}
 			var batteryW = 0.0;
 			var degradation = 0.0;
 			String batteryMode = null;
 			var soc = Double.NaN;
 			if (battery != null) {
-				var executed = battery.execute(now.loadW() - pvW);
+				var executed = battery.execute(now.loadW() - pvW + evW);
 				batteryW = executed.chargeW();
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();
 				soc = battery.soc();
 			}
-			var gridW = now.loadW() - pvW + batteryW;
+			var gridW = now.loadW() - pvW + evW + batteryW;
 			var plannedGridW = baseLoadW[0];
 			if (result != null) {
 				for (var plan : result.plans().values()) {
@@ -151,7 +177,7 @@ public final class Simulation {
 			}
 
 			// References on the same quarter.
-			var refNoBatteryGridW = now.loadW() - pvAvailableW;
+			var refNoBatteryGridW = now.loadW() - pvAvailableW + refEvW;
 			var refSelfGridW = refNoBatteryGridW;
 			var refSelfWear = 0.0;
 			var refSelfSoc = Double.NaN;
@@ -166,9 +192,35 @@ public final class Simulation {
 					gridW, actualBuy, actualSell, cost(gridW, actualBuy, actualSell), degradation, plannedGridW,
 					result == null ? 0 : result.rounds(), refNoBatteryGridW,
 					cost(refNoBatteryGridW, actualBuy, actualSell), refSelfGridW,
-					cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc));
+					cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc, evW, evMode, evSoc, refEvW));
+		}
+		if (ev != null) {
+			this.evTotals = new EvTotals(ev.chargedKwh(), ev.shortfallKwh(), refEv.chargedKwh(),
+					refEv.shortfallKwh());
 		}
 		return out;
+	}
+
+	private EvTotals evTotals;
+
+	/**
+	 * The car's totals of the last run.
+	 *
+	 * @param chargedKwh       EMS: charged from the grid side
+	 * @param shortfallKwh     EMS: short of the targets at the departures
+	 * @param refChargedKwh    uncontrolled: charged
+	 * @param refShortfallKwh  uncontrolled: short of the targets
+	 */
+	public record EvTotals(double chargedKwh, double shortfallKwh, double refChargedKwh, double refShortfallKwh) {
+	}
+
+	/**
+	 * The car's totals of the last run.
+	 *
+	 * @return the totals, or null without a car
+	 */
+	public EvTotals evTotals() {
+		return this.evTotals;
 	}
 
 	private static double cost(double gridW, double buy, double sell) {
@@ -187,7 +239,7 @@ public final class Simulation {
 	 */
 	double[] knownSpot(int t, int horizon) {
 		var sc = this.scenario;
-		var slots = sc.slots();
+		final var slots = sc.slots();
 		var now = slots.get(t).start();
 		Instant knownUntil;
 		if (sc.tariff().knowledge() == Scenario.PriceKnowledge.PERFECT) {
@@ -231,7 +283,7 @@ public final class Simulation {
 	 */
 	double[] loadForecast(int t, int horizon) {
 		var sc = this.scenario;
-		var slots = sc.slots();
+		final var slots = sc.slots();
 		var planning = sc.planning();
 		var out = new double[horizon];
 		for (var h = 0; h < horizon; h++) {

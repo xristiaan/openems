@@ -30,6 +30,18 @@ final class Report {
 	 * @return the summary as JSON
 	 */
 	static JsonObject summary(Scenario scenario, List<Simulation.Quarter> quarters) {
+		return summary(scenario, quarters, null);
+	}
+
+	/**
+	 * The totals, with the car's.
+	 *
+	 * @param scenario the scenario
+	 * @param quarters the simulated quarters
+	 * @param ev       the car's totals, or null
+	 * @return the summary as JSON
+	 */
+	static JsonObject summary(Scenario scenario, List<Simulation.Quarter> quarters, Simulation.EvTotals ev) {
 		var json = new JsonObject();
 		json.addProperty("name", scenario.name());
 		json.addProperty("from", quarters.get(0).start().toString());
@@ -56,6 +68,14 @@ final class Report {
 		json.addProperty("batteryChargedKwh", round(charged));
 		json.addProperty("batteryDischargedKwh", round(discharged));
 		json.addProperty("planVsActualGridKwh", round(planError));
+		if (ev != null) {
+			var car = new JsonObject();
+			car.addProperty("chargedKwh", round(ev.chargedKwh()));
+			car.addProperty("shortfallKwh", round(ev.shortfallKwh()));
+			car.addProperty("uncontrolledChargedKwh", round(ev.refChargedKwh()));
+			car.addProperty("uncontrolledShortfallKwh", round(ev.refShortfallKwh()));
+			json.add("ev", car);
+		}
 
 		var ems = totals(quarters, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
 				Simulation.Quarter::degradationEur);
@@ -118,14 +138,16 @@ final class Report {
 		Files.createDirectories(dir);
 		var csv = new StringBuilder("start;loadW;pvAvailableW;pvW;pvMode;batteryW;batteryMode;soc;gridW;"
 				+ "plannedGridW;buyEurPerKwh;sellEurPerKwh;costEur;wearEur;rounds;"
-				+ "refNoBatteryGridW;refNoBatteryCostEur;refSelfGridW;refSelfCostEur;refSelfWearEur;refSelfSoc\n");
+				+ "refNoBatteryGridW;refNoBatteryCostEur;refSelfGridW;refSelfCostEur;refSelfWearEur;refSelfSoc;"
+				+ "evW;evMode;evSoc;refEvW\n");
 		for (var q : quarters) {
 			csv.append(String.join(";", q.start().toString(), w(q.loadW()), w(q.pvAvailableW()), w(q.pvW()),
 					str(q.pvMode()), w(q.batteryW()), str(q.batteryMode()), frac(q.soc()), w(q.gridW()),
 					w(q.plannedGridW()), eur(q.buyEurPerKwh()), eur(q.sellEurPerKwh()), eur(q.costEur()),
 					eur(q.degradationEur()), String.valueOf(q.rounds()), w(q.refNoBatteryGridW()),
 					eur(q.refNoBatteryCostEur()), w(q.refSelfGridW()), eur(q.refSelfCostEur()),
-					eur(q.refSelfWearEur()), frac(q.refSelfSoc()))).append('\n');
+					eur(q.refSelfWearEur()), frac(q.refSelfSoc()), w(q.evW()), str(q.evMode()), frac(q.evSoc()),
+					w(q.refEvW()))).append('\n');
 		}
 		Files.writeString(dir.resolve(baseName + ".csv"), csv, StandardCharsets.UTF_8);
 		var gson = new GsonBuilder().setPrettyPrinting().create();

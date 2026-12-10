@@ -42,8 +42,9 @@ public final class Main {
 		var json = JsonParser.parseString(Files.readString(input, StandardCharsets.UTF_8)).getAsJsonObject();
 		var scenario = Scenario.parse(json);
 		var started = System.nanoTime();
-		var quarters = new Simulation(scenario).run();
-		var summary = Report.summary(scenario, quarters);
+		var simulation = new Simulation(scenario);
+		var quarters = simulation.run();
+		var summary = Report.summary(scenario, quarters, simulation.evTotals());
 		summary.addProperty("runSeconds", Math.round((System.nanoTime() - started) / 1e7) / 100.0);
 
 		var dir = out != null ? out : input.toAbsolutePath().getParent();
