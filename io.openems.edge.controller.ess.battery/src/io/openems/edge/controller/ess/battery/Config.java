@@ -22,22 +22,22 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	String ess_id();
 
 	@AttributeDefinition(name = "SoC Min Normal", description = "Lower bound of the NORMAL SoC band (fraction, 0-1), used by On/Forced.")
-	double socMinNormal() default 0.20;
+	double socMinNormal() default 0.10;
 
 	@AttributeDefinition(name = "SoC Max Normal", description = "Upper bound of the NORMAL SoC band (fraction, 0-1), used by On/Forced.")
-	double socMaxNormal() default 0.80;
+	double socMaxNormal() default 0.90;
 
 	@AttributeDefinition(name = "SoC Min Safe", description = "Lower bound of the physically-safe SoC band (fraction, 0-1), used by Boost/Forced-Boost.")
-	double socMinSafe() default 0.10;
+	double socMinSafe() default 0.05;
 
 	@AttributeDefinition(name = "SoC Max Safe", description = "Upper bound of the physically-safe SoC band (fraction, 0-1), used by Boost/Forced-Boost.")
-	double socMaxSafe() default 0.90;
+	double socMaxSafe() default 0.95;
 
 	@AttributeDefinition(name = "On C-rate, Charge", description = "ON mode's charge C-rate (1/h).")
-	double cRateOnCharge() default 0.25;
+	double cRateOnCharge() default 0.5;
 
 	@AttributeDefinition(name = "On C-rate, Discharge", description = "ON mode's discharge C-rate (1/h).")
-	double cRateOnDischarge() default 0.25;
+	double cRateOnDischarge() default 0.5;
 
 	@AttributeDefinition(name = "Boost C-rate, Charge", description = "BOOST mode's charge C-rate (1/h).")
 	double cRateBoostCharge() default 0.5;
@@ -46,7 +46,7 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	double cRateBoostDischarge() default 0.5;
 
 	@AttributeDefinition(name = "Forced C-rate, Charge", description = "FORCED mode's charge C-rate (1/h).")
-	double cRateForcedCharge() default 0.25;
+	double cRateForcedCharge() default 0.5;
 
 	@AttributeDefinition(name = "Forced C-rate, Discharge", description = "FORCED mode's discharge C-rate (1/h).")
 	double cRateForcedDischarge() default 0.5;
@@ -69,8 +69,11 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Degradation cost, boost multiplier", description = "c_deg_boost: multiplier applied to the degradation cost when the operating C-rate is at or above 0.5C.")
 	double degradationCostBoostMultiplier() default 2.0;
 
-	@AttributeDefinition(name = "Grid charging", description = "Grid arbitrage: FORCED/FORCED_BOOST charge from the grid to the top of their SoC band (or move to the set-point, also discharging to the grid) when prices make it worth it, independent of the site's surplus. Off: the battery only absorbs surplus and provides shortfall.")
+	@AttributeDefinition(name = "Grid charging", description = "Grid trading: the planner may use GRID_CHARGE, charging from the grid to the top of the NORMAL band when prices make it worth it, independent of the site's surplus.")
 	boolean gridCharging() default true;
+
+	@AttributeDefinition(name = "Grid discharge", description = "Grid trading: the planner may use GRID_DISCHARGE, discharging to the bottom of the NORMAL band into the grid when prices make it worth it. Off where the contract or the grid operator doesn't allow feed-in from the battery, or it doesn't pay (feed-in costs).")
+	boolean gridDischarge() default true;
 
 	@AttributeDefinition(name = "Deviation cost", description = "comfort_cost: cost of 1 kWh of deviation from the target per slot, in Euro per kWh.")
 	double deviationCostEurPerKwh() default 0.05;

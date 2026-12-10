@@ -55,12 +55,13 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   },
   "battery": {
     "capacityWh": 10000, "initialSoc": 0.5,
-    "socMinNormal": 0.2, "socMaxNormal": 0.8, "socMinSafe": 0.1, "socMaxSafe": 0.9,
-    "cRateOnCharge": 0.25, "cRateOnDischarge": 0.25, "cRateBoostCharge": 0.5, "cRateBoostDischarge": 0.5,
-    "cRateForcedCharge": 0.25, "cRateForcedDischarge": 0.5,
+    "socMinNormal": 0.1, "socMaxNormal": 0.9, "socMinSafe": 0.05, "socMaxSafe": 0.95,
+    "cRateOnCharge": 0.5, "cRateOnDischarge": 0.5, "cRateBoostCharge": 0.5, "cRateBoostDischarge": 0.5,
+    "cRateForcedCharge": 0.5, "cRateForcedDischarge": 0.5,
     "cRateForcedBoostCharge": 0.5, "cRateForcedBoostDischarge": 1.0,
     "chargeEfficiency": 0.95, "dischargeEfficiency": 0.95,
-    "degradationCostEurPerKwh": 0.03, "degradationCostBoostMultiplier": 2.0, "gridCharging": true,
+    "degradationCostEurPerKwh": 0.03, "degradationCostBoostMultiplier": 2.0,
+    "gridCharging": true, "gridDischarge": true,
     "deviationCostEurPerKwh": 0.05, "endOfHorizonValueFactor": 1.0
   },
   "pv": { "inverterRatedW": 4000, "pFracMin": 0.05, "pFracMax": 1.0, "curtailmentSupported": true },
@@ -82,9 +83,11 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   planner knows the departure and target from plug-in. `controlled: false` charges it at full
   power from plug-in, as in the references. ON charges up to the target, BOOST beyond it (cheap
   energy). The summary's `ev` gives the energy charged and the shortfall at the departures.
-- `gridCharging`: in FORCED/FORCED_BOOST the battery charges from the grid to the top of its
-  band (grid arbitrage), executed as planned whatever the actual residual; `false` limits it
-  to absorbing surplus and providing shortfall.
+- Grid trading: with `gridCharging` the planner may use GRID_CHARGE (charge from the grid to the
+  top of the NORMAL band), with `gridDischarge` GRID_DISCHARGE (discharge to the bottom of the
+  NORMAL band, into the grid as far as the site doesn't use it), both at the FORCED C-rates and
+  executed as planned whatever the actual residual. Without them the battery only absorbs
+  surplus and provides shortfall.
 - `slots` must be consecutive quarters. `loadW` is the site's own consumption without
   battery and PV; `pvW` what PV could produce uncurtailed.
 - Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`, per quarter, no netting

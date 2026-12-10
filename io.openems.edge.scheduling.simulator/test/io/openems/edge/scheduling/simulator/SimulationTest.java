@@ -99,7 +99,7 @@ class SimulationTest {
 		var sc = Scenario.parse(scenario(true, "perfect"));
 		for (var q : new Simulation(sc).run()) {
 			assertEquals(q.loadW() - q.pvW() + q.batteryW(), q.gridW(), 1e-6);
-			assertTrue(q.soc() >= 0.10 - 1e-9 && q.soc() <= 0.90 + 1e-9, "SoC " + q.soc());
+			assertTrue(q.soc() >= 0.05 - 1e-9 && q.soc() <= 0.95 + 1e-9, "SoC " + q.soc());
 		}
 	}
 

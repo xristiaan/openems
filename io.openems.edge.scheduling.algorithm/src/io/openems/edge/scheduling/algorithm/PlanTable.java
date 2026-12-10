@@ -33,7 +33,9 @@ final class PlanTable<M extends Enum<M>> {
 		this.slotCount = slotCount;
 		this.maxLock = maxLock;
 		var bucketCount = model.buckets().count();
-		var modeCount = model.modes().length;
+		// Indexed by ordinal: sized for the whole enum, so a model may plan
+		// with any subset of its modes.
+		var modeCount = model.modes()[0].getDeclaringClass().getEnumConstants().length;
 		this.cells = new Cell[slotCount][bucketCount][modeCount][maxLock + 1];
 	}
 

@@ -230,15 +230,16 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	private static Battery battery(JsonObject b) {
 		var physics = new BatteryPhysicsConfig(//
 				num(b, "capacityWh", 10_000), //
-				num(b, "socMinNormal", 0.20), num(b, "socMaxNormal", 0.80), //
-				num(b, "socMinSafe", 0.10), num(b, "socMaxSafe", 0.90), //
-				num(b, "cRateOnCharge", 0.25), num(b, "cRateOnDischarge", 0.25), //
+				num(b, "socMinNormal", 0.10), num(b, "socMaxNormal", 0.90), //
+				num(b, "socMinSafe", 0.05), num(b, "socMaxSafe", 0.95), //
+				num(b, "cRateOnCharge", 0.5), num(b, "cRateOnDischarge", 0.5), //
 				num(b, "cRateBoostCharge", 0.5), num(b, "cRateBoostDischarge", 0.5), //
-				num(b, "cRateForcedCharge", 0.25), num(b, "cRateForcedDischarge", 0.5), //
+				num(b, "cRateForcedCharge", 0.5), num(b, "cRateForcedDischarge", 0.5), //
 				num(b, "cRateForcedBoostCharge", 0.5), num(b, "cRateForcedBoostDischarge", 1.0), //
 				num(b, "chargeEfficiency", 0.95), num(b, "dischargeEfficiency", 0.95), //
 				num(b, "degradationCostEurPerKwh", 0.03), num(b, "degradationCostBoostMultiplier", 2.0), //
-				!b.has("gridCharging") || b.get("gridCharging").getAsBoolean());
+				!b.has("gridCharging") || b.get("gridCharging").getAsBoolean(), //
+				!b.has("gridDischarge") || b.get("gridDischarge").getAsBoolean());
 		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwh", 0.05),
 				num(b, "endOfHorizonValueFactor", 1.0));
 		return new Battery(settings, num(b, "initialSoc", 0.5));

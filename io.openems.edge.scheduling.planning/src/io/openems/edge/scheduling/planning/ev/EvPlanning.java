@@ -33,8 +33,7 @@ import io.openems.edge.scheduling.planning.PlanSummary;
 public final class EvPlanning {
 
 	private static final StateBuckets SOC_BUCKETS = new StateBuckets(0.0, 1.0, 0.01);
-	// FORCED is a user override, never planned. The DP indexes modes by
-	// ordinal, so the planned ones must be the enum's first three.
+	// FORCED is a user override, never planned.
 	private static final EvMode[] PLANNED_MODES = { EvMode.OFF, EvMode.ON, EvMode.BOOST };
 
 	/**

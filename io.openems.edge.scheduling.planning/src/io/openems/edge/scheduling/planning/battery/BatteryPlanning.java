@@ -101,8 +101,11 @@ public final class BatteryPlanning {
 		var capacityKwh = physicsConfig.nominalCapacityWh() / 1000.0;
 		TerminalValue terminalValue = endSoc -> endSoc * capacityKwh * valueEurPerKwh;
 
-		return new PlanableResourceModel<>(BatteryMode.values(), SOC_BUCKETS, new BatteryModeSwitchingMatrix(),
-				new BatteryPhysics(physicsConfig), targetSetpointResolver, terminalValue);
+		var physics = new BatteryPhysics(physicsConfig);
+		var modes = java.util.Arrays.stream(BatteryMode.values()).filter(physics::isEnabled)
+				.toArray(BatteryMode[]::new);
+		return new PlanableResourceModel<>(modes, SOC_BUCKETS, new BatteryModeSwitchingMatrix(), physics,
+				targetSetpointResolver, terminalValue);
 	}
 
 	/**
@@ -138,9 +141,9 @@ public final class BatteryPlanning {
 	 * @return the set-point SoC fraction, or null
 	 */
 	static Double resolveTarget(BatteryMode mode, Double setpointSoc) {
-		if (mode == BatteryMode.OFF) {
-			return null;
-		}
-		return setpointSoc;
+		return switch (mode) {
+		case OFF, GRID_CHARGE, GRID_DISCHARGE -> null;
+		default -> setpointSoc;
+		};
 	}
 }

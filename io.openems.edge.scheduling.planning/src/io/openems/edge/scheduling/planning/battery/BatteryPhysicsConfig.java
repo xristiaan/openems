@@ -26,10 +26,12 @@ package io.openems.edge.scheduling.planning.battery;
  * @param degradationCostBoostMultiplier c_deg_boost: multiplier applied
  *                                       when the operating C-rate is at or
  *                                       above the boost threshold (0.5C)
- * @param gridCharging               whether FORCED/FORCED_BOOST may charge
- *                                       from (or with a set-point discharge
- *                                       to) the grid, independent of the
- *                                       residual: grid arbitrage
+ * @param gridCharging               whether GRID_CHARGE may charge from
+ *                                       the grid, independent of the
+ *                                       residual (grid trading)
+ * @param gridDischarge              whether GRID_DISCHARGE may discharge
+ *                                       into the grid, independent of the
+ *                                       residual (grid trading)
  */
 public record BatteryPhysicsConfig(//
 		double nominalCapacityWh, //
@@ -41,5 +43,5 @@ public record BatteryPhysicsConfig(//
 		double cRateForcedBoostCharge, double cRateForcedBoostDischarge, //
 		double chargeEfficiency, double dischargeEfficiency, //
 		double degradationCostEurPerKwh, double degradationCostBoostMultiplier, //
-		boolean gridCharging) {
+		boolean gridCharging, boolean gridDischarge) {
 }

@@ -30,7 +30,7 @@ class EndOfHorizonValueTest {
 				0.25, 0.50, //
 				0.50, 1.00, //
 				0.95, 0.95, //
-				0.03, 2.0, false));
+				0.03, 2.0, false, false));
 	}
 
 	@Test

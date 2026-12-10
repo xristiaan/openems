@@ -44,21 +44,22 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 	 * the other way.
 	 *
 	 * <p>
-	 * With grid charging (see {@link BatteryPhysicsConfig#gridCharging()}),
-	 * FORCED/FORCED_BOOST don't follow the budget: they move to the set-point,
-	 * or without one to the top of their band (charging from the grid), at
-	 * their own C-rate and in whichever direction that is. Without grid
-	 * charging they behave like ON/BOOST when there is no set-point.
+	 * GRID_CHARGE and GRID_DISCHARGE (grid trading) don't follow the budget:
+	 * they charge to the top or discharge to the bottom of the NORMAL band at
+	 * the FORCED C-rates, whatever the residual; idle unless enabled
+	 * ({@link BatteryPhysicsConfig#gridCharging()},
+	 * {@link BatteryPhysicsConfig#gridDischarge()}).
 	 */
 	@Override
 	public StateTransitionResult apply(double currentSoc, BatteryMode mode, int slot, double availablePowerW,
 			Double targetSoc) {
-		if (this.config.gridCharging() && (mode == BatteryMode.FORCED || mode == BatteryMode.FORCED_BOOST)) {
-			var target = targetSoc != null ? targetSoc : this.socBand(mode).max();
-			if (Math.abs(target - currentSoc) < 1e-9) {
+		if (mode == BatteryMode.GRID_CHARGE || mode == BatteryMode.GRID_DISCHARGE) {
+			var charging = mode == BatteryMode.GRID_CHARGE;
+			if (!this.isEnabled(mode)) {
 				return new StateTransitionResult(0, currentSoc);
 			}
-			return this.move(currentSoc, mode, target > currentSoc, Double.MAX_VALUE, target);
+			var band = this.socBand(mode);
+			return this.move(currentSoc, mode, charging, Double.MAX_VALUE, charging ? band.max() : band.min());
 		}
 		if (availablePowerW == 0) {
 			return new StateTransitionResult(0, currentSoc);
@@ -169,6 +170,21 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 		return (int) Math.round(Math.max(-maxChargeW, Math.min(maxDischargeW, targetW)));
 	}
 
+	/**
+	 * Whether a mode can be used with this configuration: the grid trading
+	 * modes only when enabled.
+	 *
+	 * @param mode the mode
+	 * @return true if it is enabled
+	 */
+	public boolean isEnabled(BatteryMode mode) {
+		return switch (mode) {
+		case GRID_CHARGE -> this.config.gridCharging();
+		case GRID_DISCHARGE -> this.config.gridDischarge();
+		default -> true;
+		};
+	}
+
 	private static BatteryMode withoutSetpoint(BatteryMode mode) {
 		return switch (mode) {
 		case FORCED -> BatteryMode.ON;
@@ -185,12 +201,14 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 		case FORCED -> charging ? this.config.cRateForcedCharge() : this.config.cRateForcedDischarge();
 		case FORCED_BOOST ->
 			charging ? this.config.cRateForcedBoostCharge() : this.config.cRateForcedBoostDischarge();
+		case GRID_CHARGE -> charging ? this.config.cRateForcedCharge() : 0;
+		case GRID_DISCHARGE -> charging ? 0 : this.config.cRateForcedDischarge();
 		};
 	}
 
 	private SocBand socBand(BatteryMode mode) {
 		return switch (mode) {
-		case OFF, ON, FORCED -> new SocBand(this.config.socMinNormal(), this.config.socMaxNormal());
+		case OFF, ON, FORCED, GRID_CHARGE, GRID_DISCHARGE -> new SocBand(this.config.socMinNormal(), this.config.socMaxNormal());
 		case BOOST, FORCED_BOOST -> new SocBand(this.config.socMinSafe(), this.config.socMaxSafe());
 		};
 	}
