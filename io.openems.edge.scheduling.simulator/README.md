@@ -75,8 +75,11 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   to absorbing surplus and providing shortfall.
 - `slots` must be consecutive quarters. `loadW` is the site's own consumption without
   battery and PV; `pvW` what PV could produce uncurtailed.
-- Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`; a negative `add` on `sell` is
-  the supplier's fee for feed-in.
+- Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`, per quarter, no netting
+  (saldering). Selling earns the market price without energy tax or VAT back: leave `tax`
+  and `vat` of `sell` at 0 (the default). The Rekenmodule's feed-in modes map onto it:
+  market minus a deduction = `spotFactor 1, add −x`; a percentage of the market price =
+  `spotFactor p`; a fixed price = `spotFactor 0, add x`; terugleverkosten go into `add`.
 - `fallbackSpotEurPerKwh: null` uses the average of the known prices in the horizon (the
   Pi uses its configured flat fallback price instead).
 
