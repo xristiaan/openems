@@ -8,13 +8,17 @@ Bundle-Version: 1.0.0.${tstamp}
 # synthetic quarter-hour profiles. The planning classes and Gson are copied
 # into the jar, so it runs with
 #   java -jar generated/io.openems.edge.scheduling.simulator.jar scenario.json
+# It also holds RrdExport, which turns an Edge's Rrd4j history into
+# quarter-hour CSV for building scenarios from measured data.
 Main-Class: io.openems.edge.scheduling.simulator.Main
 -conditionalpackage: \
 	io.openems.edge.scheduling.algorithm.*,\
 	io.openems.edge.scheduling.planning.*,\
-	com.google.gson.*
+	com.google.gson.*,\
+	org.rrd4j.*
 -buildpath: \
 	com.google.gson;version='2.14.0',\
+	rrd4j,\
 	io.openems.edge.scheduling.algorithm,\
 	io.openems.edge.scheduling.planning,\
 
