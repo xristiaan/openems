@@ -1,5 +1,6 @@
 package io.openems.edge.scheduling.simulator;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -93,6 +94,18 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		FLAT
 	}
 
+	/** How often the planner plans. */
+	public enum Replan {
+		/** Every slot, like the DP Controller on the Pi. */
+		EVERY_SLOT,
+		/**
+		 * Once a day at {@code replanHourLocal}, up to the end of the known
+		 * prices, the plan then executed slot by slot (and on a car's arrival
+		 * or departure): an advice mode, much faster.
+		 */
+		DAILY
+	}
+
 	/** How the planner forecasts PV. */
 	public enum PvForecast {
 		/** The actual production. */
@@ -113,9 +126,13 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param flatLoadW                    the flat load, and the forecast
 	 *                                         while there is no history yet
 	 * @param pvForecast                   how PV is forecast
+	 * @param replan                       how often it plans
+	 * @param replanHourLocal              with {@link Replan#DAILY}: the
+	 *                                         local hour it plans at
 	 */
 	public record Planning(int horizonSlots, int maxRounds, double convergenceThresholdFraction,
-			LoadForecast loadForecast, int loadForecastDays, double flatLoadW, PvForecast pvForecast) {
+			LoadForecast loadForecast, int loadForecastDays, double flatLoadW, PvForecast pvForecast,
+			Replan replan, int replanHourLocal) {
 	}
 
 	/**
@@ -204,7 +221,8 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				num(p, "convergenceThresholdFraction", 0.05),
 				LoadForecast.valueOf(enumName(p, "loadForecast", "previous-days")),
 				(int) num(p, "loadForecastDays", 7), num(p, "flatLoadW", 500),
-				PvForecast.valueOf(enumName(p, "pvForecast", "perfect")));
+				PvForecast.valueOf(enumName(p, "pvForecast", "perfect")),
+				Replan.valueOf(enumName(p, "replan", "every-slot")), (int) num(p, "replanHourLocal", 13));
 
 		final var battery = json.has("battery") && !json.get("battery").isJsonNull() ? battery(obj(json, "battery"))
 				: null;
@@ -286,8 +304,12 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 			if (Double.isNaN(s.spotEurPerKwh())) {
 				throw new IllegalArgumentException("Slot " + s.start() + " has no spotEurPerKwh");
 			}
-			if (i > 0 && !s.start().equals(slots.get(i - 1).start().plusSeconds(900))) {
-				throw new IllegalArgumentException("Slot " + s.start() + " does not follow the previous quarter");
+			// Normally quarters. Any constant spacing is accepted (each slot
+			// still counts as a quarter of an hour of energy), for the
+			// rescaled hour-slot runs in test-data/rekenmodule-scenario.mjs.
+			if (i > 1 && !Duration.between(slots.get(i - 1).start(), s.start())
+					.equals(Duration.between(slots.get(0).start(), slots.get(1).start()))) {
+				throw new IllegalArgumentException("Slot " + s.start() + " does not follow at the same spacing");
 			}
 		}
 	}

@@ -51,7 +51,7 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   "planning": {
     "horizonSlots": 96, "maxRounds": 4, "convergenceThresholdFraction": 0.05,
     "loadForecast": "previous-days", "loadForecastDays": 7, "flatLoadW": 500,
-    "pvForecast": "perfect"
+    "pvForecast": "perfect", "replan": "every-slot", "replanHourLocal": 13
   },
   "battery": {
     "capacityWh": 10000, "initialSoc": 0.5,
@@ -79,6 +79,10 @@ Every setting has a default (the controllers' defaults); only `slots` is require
 ```
 
 - Leave out `battery`, `pv` or `ev` for a site without one.
+- `replan`: `every-slot` plans every quarter, like the DP Controller on the Pi. `daily` is an
+  advice mode, much faster: it plans once a day at `replanHourLocal` (when the day-ahead prices
+  are known) up to the end of the known prices, then executes that plan slot by slot, planning
+  again only when a car arrives or leaves.
 - `ev`: the car is planned (EV-Charging Controller's planning) only while a session is on; the
   planner knows the departure and target from plug-in. `controlled: false` charges it at full
   power from plug-in, as in the references. ON charges up to the target, BOOST beyond it (cheap

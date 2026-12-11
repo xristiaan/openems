@@ -96,18 +96,19 @@ final class SimPv implements PlanableResource {
 	 *
 	 * @param budgetW the slot's budget from the arbitration (negative)
 	 * @param actualW what the sun actually allows, in W
+	 * @param slot    the slot's index in the last plan
 	 * @return what happened
 	 */
-	Executed execute(double budgetW, double actualW) {
+	Executed execute(double budgetW, double actualW, int slot) {
 		var available = Math.max(0, Math.min(actualW, this.pv.inverterRatedW()));
 		if (this.lastPlan == null) {
 			return new Executed(PvMode.ON, available, available);
 		}
-		var slot = this.lastPlan.plan().slots().get(0);
-		this.priorMode = slot.mode();
-		var limitW = PvPlanning.commandLimitW(this.lastPlan.physics(), this.lastConfig, slot.mode(), budgetW,
-				slot.targetSetpoint(), 0);
-		return new Executed(slot.mode(), Math.min(available, limitW), available);
+		var planned = this.lastPlan.plan().slots().get(slot);
+		this.priorMode = planned.mode();
+		var limitW = PvPlanning.commandLimitW(this.lastPlan.physics(), this.lastConfig, planned.mode(), budgetW,
+				planned.targetSetpoint(), slot);
+		return new Executed(planned.mode(), Math.min(available, limitW), available);
 	}
 
 	/**

@@ -60,6 +60,48 @@ class SimulationTest {
 		assertEquals(0, summary.get("savingVsNoBatteryEur").getAsDouble(), 1e-9);
 	}
 
+	@Test
+	void planningOnceADayExecutesItsPlanAndSaves() throws Exception {
+		// Two days are too short to compare the amounts (what is left in the
+		// battery at the end isn't counted); that is measured on a year.
+		var every = scenario(true, "perfect");
+		every.add("planning", perfectLoad(false));
+		var everySc = Scenario.parse(every);
+		var savingEvery = Report.summary(everySc, new Simulation(everySc).run(), null)
+				.get("savingVsNoBatteryEur").getAsDouble();
+		var json = scenario(true, "perfect");
+		json.add("planning", perfectLoad(true));
+		var sc = Scenario.parse(json);
+		var quarters = new Simulation(sc).run();
+		for (var q : quarters) {
+			assertEquals(q.loadW() - q.pvW() + q.batteryW(), q.gridW(), 1e-6);
+		}
+		var savingDaily = Report.summary(sc, quarters, null).get("savingVsNoBatteryEur").getAsDouble();
+		assertTrue(savingDaily > 0.5 * savingEvery, "daily " + savingDaily + " vs every quarter " + savingEvery);
+		assertTrue(quarters.stream().anyMatch(q -> "GRID_DISCHARGE".equals(q.batteryMode())),
+				"executes the plan's grid trading between the daily plans");
+	}
+
+	private static JsonObject perfectLoad(boolean daily) {
+		var planning = new JsonObject();
+		planning.addProperty("loadForecast", "perfect");
+		if (daily) {
+			planning.addProperty("replan", "daily");
+		}
+		return planning;
+	}
+
+	@Test
+	void planningOnceADayStillChargesTheCar() throws Exception {
+		var json = withCar(scenario(false, "perfect"), true);
+		var planning = new JsonObject();
+		planning.addProperty("replan", "daily");
+		json.add("planning", planning);
+		var simulation = new Simulation(Scenario.parse(json));
+		simulation.run();
+		assertTrue(simulation.evTotals().shortfallKwh() < 0.7, "target reached: " + simulation.evTotals());
+	}
+
 	private static JsonObject scenario(boolean withBattery, String knowledge) {
 		var json = new JsonObject();
 		json.addProperty("name", "test");

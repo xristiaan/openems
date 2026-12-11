@@ -64,18 +64,19 @@ final class SimBattery implements PlanableResource {
 	}
 
 	/**
-	 * Executes the first slot of the last plan: grid trading as planned,
-	 * otherwise picking up the actual residual.
+	 * Executes a slot of the last plan: grid trading as planned, otherwise
+	 * picking up the actual residual.
 	 *
 	 * @param residualW the site's grid power without the battery,
 	 *                      import-positive
+	 * @param slot      the slot's index in the last plan
 	 * @return what happened
 	 */
-	Executed execute(double residualW) {
+	Executed execute(double residualW, int slot) {
 		if (this.lastPlan == null) {
 			return this.step(BatteryMode.OFF, residualW);
 		}
-		var planned = this.lastPlan.plan().slots().get(0);
+		var planned = this.lastPlan.plan().slots().get(slot);
 		var mode = planned.mode();
 		if (mode == BatteryMode.GRID_CHARGE || mode == BatteryMode.GRID_DISCHARGE) {
 			// Grid trading: the planned move, whatever the actual residual.

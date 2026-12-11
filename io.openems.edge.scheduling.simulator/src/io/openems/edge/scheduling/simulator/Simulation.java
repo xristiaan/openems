@@ -103,35 +103,45 @@ public final class Simulation {
 			resources.add(battery);
 		}
 
+		final var daily = sc.planning().replan() == Scenario.Replan.DAILY;
 		var out = new ArrayList<Quarter>();
+		DpArbitration.Result result = null;
+		double[] baseLoadW = null;
+		// The current quarter's index in the last plan, and the plan's length.
+		var k = 0;
+		var planLength = 0;
 		for (var t = 0; t < slots.size(); t++) {
 			final var now = slots.get(t);
-			var horizon = Math.min(sc.planning().horizonSlots(), slots.size() - t);
-
-			var baseLoadW = this.loadForecast(t, horizon);
-			var spot = this.knownSpot(t, horizon);
-			var buy = new double[horizon];
-			var sell = new double[horizon];
-			var importW = new double[horizon];
-			var exportW = new double[horizon];
-			for (var h = 0; h < horizon; h++) {
-				buy[h] = sc.tariff().buy().apply(spot[h]);
-				sell[h] = sc.tariff().sell().apply(spot[h]);
-				importW[h] = Math.max(0, sc.grid().importCapacityW() - baseLoadW[h]);
-				exportW[h] = Math.max(0, sc.grid().exportCapacityW() + baseLoadW[h]);
-			}
-			if (pv != null) {
-				pv.setForecast(this.pvForecast(t, horizon));
-			}
 			if (ev != null) {
 				ev.update(now.start());
 				refEv.update(now.start());
 			}
-
-			DpArbitration.Result result = null;
-			if (!resources.isEmpty()) {
-				result = DpArbitration.runDetailed(resources, buy, sell, importW, exportW, baseLoadW,
-						sc.planning().maxRounds(), sc.planning().convergenceThresholdFraction());
+			k++;
+			var replan = !daily || result == null || k >= planLength || this.isReplanTime(t)
+					|| ev != null && ev.sessionChanged();
+			if (replan) {
+				var horizon = daily ? this.dailyHorizon(t) : Math.min(sc.planning().horizonSlots(), slots.size() - t);
+				baseLoadW = this.loadForecast(t, horizon);
+				var spot = this.knownSpot(t, horizon);
+				var buy = new double[horizon];
+				var sell = new double[horizon];
+				var importW = new double[horizon];
+				var exportW = new double[horizon];
+				for (var h = 0; h < horizon; h++) {
+					buy[h] = sc.tariff().buy().apply(spot[h]);
+					sell[h] = sc.tariff().sell().apply(spot[h]);
+					importW[h] = Math.max(0, sc.grid().importCapacityW() - baseLoadW[h]);
+					exportW[h] = Math.max(0, sc.grid().exportCapacityW() + baseLoadW[h]);
+				}
+				if (pv != null) {
+					pv.setForecast(this.pvForecast(t, horizon));
+				}
+				if (!resources.isEmpty()) {
+					result = DpArbitration.runDetailed(resources, buy, sell, importW, exportW, baseLoadW,
+							sc.planning().maxRounds(), sc.planning().convergenceThresholdFraction());
+				}
+				k = 0;
+				planLength = horizon;
 			}
 
 			// Execute this quarter with the actual values and actual prices.
@@ -142,7 +152,7 @@ public final class Simulation {
 			var pvW = pvAvailableW;
 			String pvMode = null;
 			if (pv != null && result != null) {
-				var executed = pv.execute(result.budget().get(SimPv.ID)[0], now.pvW());
+				var executed = pv.execute(result.budget().get(SimPv.ID)[k], now.pvW(), k);
 				pvW = executed.producedW();
 				pvMode = executed.mode().name();
 			}
@@ -151,28 +161,28 @@ public final class Simulation {
 			var evSoc = Double.NaN;
 			var refEvW = 0.0;
 			if (ev != null) {
-				var executed = ev.execute();
+				var executed = ev.execute(k);
 				evW = executed.powerW();
 				evMode = executed.mode() == null ? null : executed.mode().name();
 				evSoc = executed.soc();
-				refEvW = refEv.execute().powerW();
+				refEvW = refEv.execute(k).powerW();
 			}
 			var batteryW = 0.0;
 			var degradation = 0.0;
 			String batteryMode = null;
 			var soc = Double.NaN;
 			if (battery != null) {
-				var executed = battery.execute(now.loadW() - pvW + evW);
+				var executed = battery.execute(now.loadW() - pvW + evW, k);
 				batteryW = executed.chargeW();
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();
 				soc = battery.soc();
 			}
 			var gridW = now.loadW() - pvW + evW + batteryW;
-			var plannedGridW = baseLoadW[0];
+			var plannedGridW = baseLoadW[k];
 			if (result != null) {
 				for (var plan : result.plans().values()) {
-					plannedGridW += plan.powerPerSlotW()[0];
+					plannedGridW += plan.powerPerSlotW()[k];
 				}
 			}
 
@@ -221,6 +231,38 @@ public final class Simulation {
 	 */
 	public EvTotals evTotals() {
 		return this.evTotals;
+	}
+
+	/**
+	 * Whether quarter {@code t} starts the daily planning hour.
+	 *
+	 * @param t the quarter's index
+	 * @return true at the replan hour's first quarter
+	 */
+	private boolean isReplanTime(int t) {
+		var local = this.scenario.slots().get(t).start().atZone(this.scenario.zone());
+		return local.getHour() == this.scenario.planning().replanHourLocal() && local.getMinute() == 0;
+	}
+
+	/**
+	 * Planning once a day: the horizon up to the end of the known day-ahead
+	 * prices (tomorrow's end from the replan hour on, else today's), and at
+	 * least until the next replan.
+	 *
+	 * @param t the quarter's index
+	 * @return the number of quarters to plan
+	 */
+	private int dailyHorizon(int t) {
+		var sc = this.scenario;
+		var slots = sc.slots();
+		var local = slots.get(t).start().atZone(sc.zone());
+		var days = local.getHour() >= sc.planning().replanHourLocal() ? 2 : 1;
+		var end = local.toLocalDate().plusDays(days).atStartOfDay(sc.zone()).toInstant();
+		var n = 0;
+		while (t + n < slots.size() && slots.get(t + n).start().isBefore(end)) {
+			n++;
+		}
+		return Math.max(1, n);
 	}
 
 	private static double cost(double gridW, double buy, double sell) {
@@ -294,7 +336,7 @@ public final class Simulation {
 				var sum = 0.0;
 				var n = 0;
 				for (var d = 1; d <= planning.loadForecastDays(); d++) {
-					var i = t + h - d * 96;
+					var i = t + h - d * this.slotsPerDay();
 					if (i >= 0 && i < t) {
 						sum += slots.get(i).loadW();
 						n++;
@@ -305,6 +347,15 @@ public final class Simulation {
 			};
 		}
 		return out;
+	}
+
+	private int slotsPerDay() {
+		var slots = this.scenario.slots();
+		if (slots.size() < 2) {
+			return 96;
+		}
+		var seconds = java.time.Duration.between(slots.get(0).start(), slots.get(1).start()).getSeconds();
+		return (int) Math.round(86_400.0 / seconds);
 	}
 
 	/**

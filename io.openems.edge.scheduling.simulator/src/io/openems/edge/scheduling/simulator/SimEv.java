@@ -52,6 +52,7 @@ final class SimEv implements PlanableResource {
 	 */
 	void update(Instant start) {
 		this.now = start;
+		final var before = this.session;
 		if (this.session != null && !start.isBefore(this.session.depart())) {
 			this.shortfallKwh += Math.max(0, this.session.targetSoc() - this.soc)
 					* this.ev.settings().physics().capacityWh() / 1000;
@@ -69,11 +70,27 @@ final class SimEv implements PlanableResource {
 				}
 			}
 		}
-		this.lastPlan = null;
+		if (this.session != before) {
+			this.lastPlan = null;
+			this.sessionChanged = true;
+		}
+	}
+
+	private boolean sessionChanged;
+
+	/**
+	 * Whether a car arrived or left since the last plan, so planning only
+	 * once a day must plan again.
+	 *
+	 * @return true if so
+	 */
+	boolean sessionChanged() {
+		return this.sessionChanged;
 	}
 
 	@Override
 	public PlanSummary createPlan(List<TimeSlot> slots) {
+		this.sessionChanged = false;
 		if (this.session == null) {
 			return new PlanSummary(new double[slots.size()], new double[slots.size()]);
 		}
@@ -102,9 +119,10 @@ final class SimEv implements PlanableResource {
 	 * Executes this quarter: the planned slot, or for a dumb charger full
 	 * power until the target.
 	 *
+	 * @param slot the slot's index in the last plan
 	 * @return what happened
 	 */
-	Executed execute() {
+	Executed execute(int slot) {
 		if (this.session == null) {
 			return new Executed(null, 0, Double.NaN);
 		}
@@ -118,7 +136,7 @@ final class SimEv implements PlanableResource {
 			mode = EvMode.OFF;
 			budgetW = 0;
 		} else {
-			var planned = this.lastPlan.plan().slots().get(0);
+			var planned = this.lastPlan.plan().slots().get(slot);
 			mode = planned.mode();
 			budgetW = planned.energyUsedWh() / TimeSlot.DURATION_HOURS;
 		}
