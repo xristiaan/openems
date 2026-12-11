@@ -77,10 +77,10 @@ import io.openems.edge.scheduling.planning.zone.DeviceType;
 	double boostOffset() default 1.5;
 
 	@AttributeDefinition(name = "Deviation cost, uncomfortable side, linear [€/°C·h]", description = "a in a·d + b·d² per hour, below the target when heating (above it when cooling).")
-	double deviationCostUncomfortableA() default 0.10;
+	double deviationCostUncomfortableA() default 0.50;
 
 	@AttributeDefinition(name = "Deviation cost, uncomfortable side, quadratic [€/°C²·h]", description = "b in a·d + b·d² per hour, below the target when heating (above it when cooling).")
-	double deviationCostUncomfortableB() default 0.10;
+	double deviationCostUncomfortableB() default 0.50;
 
 	@AttributeDefinition(name = "Deviation cost, other side, linear [€/°C·h]", description = "a in a·d + b·d² per hour, above the target when heating (below it when cooling).")
 	double deviationCostOtherA() default 0.05;

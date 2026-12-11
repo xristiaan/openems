@@ -44,7 +44,7 @@ public final class Main {
 		var started = System.nanoTime();
 		var simulation = new Simulation(scenario);
 		var quarters = simulation.run();
-		var summary = Report.summary(scenario, quarters, simulation.evTotals());
+		var summary = Report.summary(scenario, quarters, simulation.evTotals(), simulation.heatPumpTotals());
 		summary.addProperty("runSeconds", Math.round((System.nanoTime() - started) / 1e7) / 100.0);
 
 		var dir = out != null ? out : input.toAbsolutePath().getParent();

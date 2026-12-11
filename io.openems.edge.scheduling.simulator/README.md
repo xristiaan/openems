@@ -72,13 +72,33 @@ Every setting has a default (the controllers' defaults); only `slots` is require
     "controlled": true,
     "sessions": [ { "arrive": "2026-12-01T17:00:00Z", "depart": "2026-12-02T06:30:00Z", "socAtArrival": 0.3, "targetSoc": 0.8 } ]
   },
+  "heatPump": {
+    "controlled": true, "copPoints": "7/35=4.0, 2/35=3.4, -7/35=2.6", "heatingCurve": "-10=45, 15=25",
+    "tapSupplyC": 55, "boostOffsetK": 2, "maxHeatW": 6000, "heatPerK": 0.02,
+    "defrost": { "factor": 0.9, "fromC": -5, "toC": 5 }, "startCostEur": 0.05,
+    "hybrid": { "boilerHeatW": 24000, "efficiency": 0.9, "gasEurPerM3": 1.40, "kwhPerM3": 9.77,
+                "control": "capacity", "switchTemperatureC": null },
+    "zones": [ { "id": "house", "heatLossWPerK": 150, "capacityKwhPerK": 6, "gainsW": 0, "emitterW": 10000,
+                 "minC": 12, "maxC": 24, "initialC": 19, "boostOffsetK": 1.5, "endOfHorizonFactor": 0.5,
+                 "deviationCost": { "aBelow": 0.50, "bBelow": 0.50, "aAbove": 0.05, "bAbove": 0.05 },
+                 "schedule": { "dayC": 20, "nightC": 18, "dayFrom": "07:00", "dayTo": "22:00",
+                               "season": "all-year", "offSeasonC": 12 } } ]
+  },
   "slots": [
-    { "start": "2026-12-01T23:00:00Z", "loadW": 350, "pvW": 0, "spotEurPerKwh": 0.105, "pvForecastW": 0 }
+    { "start": "2026-12-01T23:00:00Z", "loadW": 350, "pvW": 0, "spotEurPerKwh": 0.105, "pvForecastW": 0,
+      "outdoorC": 4.5, "outdoorForecastC": 5.0 }
   ]
 }
 ```
 
 - Leave out `battery`, `pv` or `ev` for a site without one.
+- `heatPump`: the heat pump (Heat-Pump Controller's planning) and the zones it heats, each a
+  single-node Comfort Zone (heat loss `H`, capacity `C`, gains) planning its heat against the heat
+  pump's heat price (electricity price / COP, or gas for a hybrid); the heat pump adds the heat up and
+  converts it. `loadW` must then be without the heat pump, and every slot needs `outdoorC`
+  (`outdoorForecastC` is what the planner knows, else the actual). The references heat with a plain
+  thermostat (the schedule); the summary's `heatPump` block gives electricity, gas and the comfort
+  deficit (degree hours below the schedule) of both. `season: "fixed"` heats only October-April.
 - `replan`: `every-slot` plans every quarter, like the DP Controller on the Pi. `daily` is an
   advice mode, much faster: it plans once a day at `replanHourLocal` (when the day-ahead prices
   are known) up to the end of the known prices, then executes that plan slot by slot, planning

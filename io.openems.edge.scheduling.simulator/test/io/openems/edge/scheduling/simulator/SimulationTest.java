@@ -110,6 +110,62 @@ class SimulationTest {
 		assertTrue(hourSummary.get("savingVsNoBatteryEur").getAsDouble() > 0, hourSummary.toString());
 	}
 
+	private static JsonObject withHeatPump(JsonObject json, boolean controlled, Double switchTemperatureC) {
+		var hp = new JsonObject();
+		hp.addProperty("controlled", controlled);
+		hp.addProperty("copPoints", "7/35=3.9, 2/35=3.4, -7/35=2.5");
+		hp.addProperty("heatingCurve", "-10=40, 15=30");
+		hp.addProperty("maxHeatW", 6000);
+		var hybrid = new JsonObject();
+		hybrid.addProperty("gasEurPerM3", 1.40);
+		if (switchTemperatureC != null) {
+			hybrid.addProperty("switchTemperatureC", switchTemperatureC);
+		}
+		hp.add("hybrid", hybrid);
+		var zone = new JsonObject();
+		zone.addProperty("id", "house");
+		zone.addProperty("heatLossWPerK", 150);
+		zone.addProperty("capacityKwhPerK", 6);
+		zone.addProperty("gainsW", 450);
+		var zones = new JsonArray();
+		zones.add(zone);
+		hp.add("zones", zones);
+		json.add("heatPump", hp);
+		for (var e : json.getAsJsonArray("slots")) {
+			e.getAsJsonObject().addProperty("outdoorC", 3.0);
+		}
+		return json;
+	}
+
+	@Test
+	void theHeatPumpShiftsHeatToCheapHoursWithoutLosingComfort() throws Exception {
+		var sc = Scenario.parse(withHeatPump(scenario(false, "perfect"), true, null));
+		var simulation = new Simulation(sc);
+		var quarters = simulation.run();
+		for (var q : quarters) {
+			assertEquals(q.loadW() - q.pvW() + q.heatPumpW() + q.batteryW(), q.gridW(), 1e-6);
+			assertTrue(q.roomC() > 15, "room " + q.roomC() + " at " + q.start());
+		}
+		var summary = Report.summary(sc, quarters, null, simulation.heatPumpTotals());
+		var hp = summary.getAsJsonObject("heatPump");
+		assertTrue(hp.get("electricKwh").getAsDouble() > 10, hp.toString());
+		assertTrue(summary.get("savingVsNoBatteryEur").getAsDouble() > 0, summary.toString());
+		assertTrue(hp.get("comfortDeficitKh").getAsDouble() < hp.get("thermostatComfortDeficitKh").getAsDouble() + 3,
+				hp.toString());
+	}
+
+	@Test
+	void aHybridBelowItsSwitchTemperatureHeatsWithGas() throws Exception {
+		var sc = Scenario.parse(withHeatPump(scenario(false, "perfect"), true, 5.0));
+		var simulation = new Simulation(sc);
+		var quarters = simulation.run();
+		for (var q : quarters) {
+			assertEquals(0, q.heatPumpW(), 1e-9);
+		}
+		var summary = Report.summary(sc, quarters, null, simulation.heatPumpTotals());
+		assertTrue(summary.getAsJsonObject("ems").get("gasEur").getAsDouble() > 1, summary.toString());
+	}
+
 	private static JsonObject perfectLoad(boolean daily) {
 		var planning = new JsonObject();
 		planning.addProperty("loadForecast", "perfect");

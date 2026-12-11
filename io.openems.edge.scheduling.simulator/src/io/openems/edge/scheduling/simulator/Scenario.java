@@ -13,6 +13,11 @@ import io.openems.edge.scheduling.planning.battery.BatteryPhysicsConfig;
 import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
 import io.openems.edge.scheduling.planning.ev.EvPhysicsConfig;
 import io.openems.edge.scheduling.planning.ev.EvPlanning;
+import io.openems.edge.scheduling.planning.heatpump.HeatPumpConfig;
+import io.openems.edge.scheduling.planning.heatpump.HeatingCurve;
+import io.openems.edge.scheduling.planning.heatpump.Hybrid;
+import io.openems.edge.scheduling.planning.zone.Efficiency;
+import io.openems.edge.scheduling.planning.zone.ZonePlanning;
 
 /**
  * One simulation run: the site, its tariff, the planning settings and the
@@ -27,10 +32,11 @@ import io.openems.edge.scheduling.planning.ev.EvPlanning;
  * @param battery  the battery, or null for none
  * @param pv       the PV system, or null for none
  * @param ev       the car and its charging sessions, or null for none
+ * @param heatPump the heat pump and the zones it heats, or null for none
  * @param slots    the quarter-hour profiles, consecutive
  */
 public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Planning planning, Battery battery,
-		Pv pv, Ev ev, List<Slot> slots) {
+		Pv pv, Ev ev, HeatPump heatPump, List<Slot> slots) {
 
 	/**
 	 * The slot length, from the slots' spacing: normally a quarter, an hour
@@ -196,6 +202,72 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	}
 
 	/**
+	 * The heat pump and the zones it heats.
+	 *
+	 * @param config     its parameters
+	 * @param controlled whether the EMS plans it; false: the zones follow
+	 *                       their schedule (a plain thermostat), as in the
+	 *                       references
+	 * @param zones      the zones it heats
+	 */
+	public record HeatPump(HeatPumpConfig config, boolean controlled, List<HeatZone> zones) {
+	}
+
+	/**
+	 * A zone heated by the heat pump.
+	 *
+	 * @param id                 its id
+	 * @param heatLossWPerK      the heat loss {@code H}, in W/K
+	 * @param capacityKwhPerK    the thermal capacity {@code C}, in kWh/K
+	 * @param gainsW             internal and solar gains, in W
+	 * @param emitterW           the heat its radiators (floor) can deliver,
+	 *                               in W
+	 * @param minC               the lowest allowed temperature, in °C
+	 * @param maxC               the highest, in °C
+	 * @param initialC           the temperature at the start, in °C
+	 * @param boostOffsetK       how far BOOST pre-heats past the target, in K
+	 * @param cost               the deviation cost
+	 * @param endOfHorizonFactor what stored heat at the end is worth
+	 * @param schedule           the target temperatures
+	 */
+	public record HeatZone(String id, double heatLossWPerK, double capacityKwhPerK, double gainsW, double emitterW,
+			double minC, double maxC, double initialC, double boostOffsetK, ZonePlanning.DeviationCost cost,
+			double endOfHorizonFactor, Schedule schedule) {
+	}
+
+	/**
+	 * A day / night schedule.
+	 *
+	 * @param dayC           the target during the day, in °C
+	 * @param nightC         the target at night, in °C
+	 * @param dayFromMinutes the day's start, in minutes after local midnight
+	 * @param dayToMinutes   the day's end, in minutes after local midnight
+	 * @param fixedSeason    no heating from May to September (as in the
+	 *                           Rekenmodule)
+	 * @param offSeasonC     the target outside the heating season, in °C
+	 */
+	public record Schedule(double dayC, double nightC, int dayFromMinutes, int dayToMinutes, boolean fixedSeason,
+			double offSeasonC) {
+
+		/**
+		 * The target at a moment.
+		 *
+		 * @param at   the moment
+		 * @param zone the local time zone
+		 * @return the target, in °C
+		 */
+		public double targetC(Instant at, ZoneId zone) {
+			var local = at.atZone(zone);
+			var month = local.getMonthValue();
+			if (this.fixedSeason && month >= 5 && month <= 9) {
+				return this.offSeasonC;
+			}
+			var minutes = local.getHour() * 60 + local.getMinute();
+			return minutes >= this.dayFromMinutes && minutes < this.dayToMinutes ? this.dayC : this.nightC;
+		}
+	}
+
+	/**
 	 * One quarter hour of the profiles.
 	 *
 	 * @param start         the start of the quarter
@@ -204,8 +276,12 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param pvW           what PV could produce uncurtailed, in W
 	 * @param spotEurPerKwh the spot price
 	 * @param pvForecastW   the PV forecast made the day before, or null
+	 * @param outdoorC      the outdoor temperature, in °C, or null
+	 * @param outdoorForecastC the outdoor temperature forecast made the day
+	 *                          before, in °C, or null (then the actual)
 	 */
-	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW) {
+	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW,
+			Double outdoorC, Double outdoorForecastC) {
 	}
 
 	/**
@@ -241,6 +317,9 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				: null;
 		final var pv = json.has("pv") && !json.get("pv").isJsonNull() ? pv(obj(json, "pv")) : null;
 		final var ev = json.has("ev") && !json.get("ev").isJsonNull() ? ev(obj(json, "ev")) : null;
+		final var heatPump = json.has("heatPump") && !json.get("heatPump").isJsonNull()
+				? heatPump(obj(json, "heatPump"))
+				: null;
 
 		var slots = new ArrayList<Slot>();
 		if (!json.has("slots")) {
@@ -252,10 +331,59 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 					? s.get("pvForecastW").getAsDouble()
 					: null;
 			slots.add(new Slot(Instant.parse(str(s, "start", null)), num(s, "loadW", 0), num(s, "pvW", 0),
-					num(s, "spotEurPerKwh", Double.NaN), forecast));
+					num(s, "spotEurPerKwh", Double.NaN), forecast, optional(s, "outdoorC"),
+					optional(s, "outdoorForecastC")));
 		}
 		checkSlots(slots);
-		return new Scenario(name, zone, grid, tariff, planning, battery, pv, ev, List.copyOf(slots));
+		if (heatPump != null && slots.stream().anyMatch(s -> s.outdoorC() == null)) {
+			throw new IllegalArgumentException("A heat pump needs outdoorC in every slot");
+		}
+		return new Scenario(name, zone, grid, tariff, planning, battery, pv, ev, heatPump, List.copyOf(slots));
+	}
+
+	private static Double optional(JsonObject json, String key) {
+		return json.has(key) && !json.get(key).isJsonNull() ? json.get(key).getAsDouble() : null;
+	}
+
+	private static HeatPump heatPump(JsonObject h) {
+		Hybrid hybrid = null;
+		if (h.has("hybrid") && !h.get("hybrid").isJsonNull()) {
+			var y = obj(h, "hybrid");
+			hybrid = new Hybrid(num(y, "boilerHeatW", 24_000), num(y, "efficiency", 0.9),
+					num(y, "gasEurPerM3", 1.40) / num(y, "kwhPerM3", 9.77),
+					Hybrid.Control.valueOf(enumName(y, "control", "capacity")), optional(y, "switchTemperatureC"));
+		}
+		var d = obj(h, "defrost");
+		var config = new HeatPumpConfig(Efficiency.parse(str(h, "copPoints", "7/35=4.0, 2/35=3.4, -7/35=2.6"), ""),
+				HeatingCurve.parse(str(h, "heatingCurve", "-10=45, 15=25")), num(h, "tapSupplyC", 55),
+				num(h, "boostOffsetK", 2), num(h, "maxHeatW", 6_000), num(h, "heatPerK", 0.02),
+				num(d, "factor", 0.9), num(d, "fromC", -5), num(d, "toC", 5), num(h, "startCostEur", 0.05), hybrid);
+		var zones = new ArrayList<HeatZone>();
+		if (h.has("zones")) {
+			for (JsonElement el : h.getAsJsonArray("zones")) {
+				var z = el.getAsJsonObject();
+				var s = obj(z, "schedule");
+				var schedule = new Schedule(num(s, "dayC", 20), num(s, "nightC", 18),
+						minutes(str(s, "dayFrom", "07:00")), minutes(str(s, "dayTo", "22:00")),
+						"fixed".equals(str(s, "season", "all-year")), num(s, "offSeasonC", 12));
+				var c = obj(z, "deviationCost");
+				var cost = new ZonePlanning.DeviationCost(num(c, "aBelow", 0.50), num(c, "bBelow", 0.50),
+						num(c, "aAbove", 0.05), num(c, "bAbove", 0.05));
+				zones.add(new HeatZone(str(z, "id", "zone" + zones.size()), num(z, "heatLossWPerK", 150),
+						num(z, "capacityKwhPerK", 6), num(z, "gainsW", 0), num(z, "emitterW", 10_000),
+						num(z, "minC", 12), num(z, "maxC", 24), num(z, "initialC", 19), num(z, "boostOffsetK", 1.5), cost,
+						num(z, "endOfHorizonFactor", 0.5), schedule));
+			}
+		}
+		if (zones.isEmpty()) {
+			throw new IllegalArgumentException("The heat pump has no zones");
+		}
+		return new HeatPump(config, !h.has("controlled") || h.get("controlled").getAsBoolean(), List.copyOf(zones));
+	}
+
+	private static int minutes(String hhmm) {
+		var parts = hhmm.split(":");
+		return Integer.parseInt(parts[0].trim()) * 60 + Integer.parseInt(parts[1].trim());
 	}
 
 	private static Battery battery(JsonObject b) {

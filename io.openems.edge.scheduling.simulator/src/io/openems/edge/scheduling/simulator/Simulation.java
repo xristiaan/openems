@@ -68,12 +68,25 @@ public final class Simulation {
 	 * @param evSoc               the car's SoC, or NaN without a car
 	 * @param refEvW              the references: the car's uncontrolled
 	 *                                charging power, in W
+	 * @param heatPumpW           the heat pump's power, in W
+	 * @param heatW               the heat it (and a hybrid's boiler)
+	 *                                delivered, in W
+	 * @param gasEur              the boiler's gas cost
+	 * @param roomC               the (first) zone's temperature, or NaN
+	 * @param zoneMode            the (first) zone's mode, or null
+	 * @param refHeatPumpW        the references (thermostat): the heat
+	 *                                pump's power, in W
+	 * @param refGasEur           the references: the gas cost
+	 * @param refRoomC            the references: the zone's temperature
+	 * @param outdoorC            the outdoor temperature, or NaN
 	 */
 	public record Quarter(Instant start, double loadW, double pvAvailableW, double pvW, String pvMode,
 			double batteryW, String batteryMode, double soc, double gridW, double buyEurPerKwh,
 			double sellEurPerKwh, double costEur, double degradationEur, double plannedGridW, int rounds,
 			double refNoBatteryGridW, double refNoBatteryCostEur, double refSelfGridW, double refSelfCostEur,
-			double refSelfWearEur, double refSelfSoc, double evW, String evMode, double evSoc, double refEvW) {
+			double refSelfWearEur, double refSelfSoc, double evW, String evMode, double evSoc, double refEvW,
+			double heatPumpW, double heatW, double gasEur, double roomC, String zoneMode, double refHeatPumpW,
+			double refGasEur, double refRoomC, double outdoorC) {
 	}
 
 	/**
@@ -90,12 +103,19 @@ public final class Simulation {
 		var pv = sc.pv() == null ? null : new SimPv(sc.pv());
 		var ev = sc.ev() == null ? null : new SimEv(sc.ev(), !sc.ev().controlled(), sc.slotHours());
 		final var refEv = sc.ev() == null ? null : new SimEv(sc.ev(), true, sc.slotHours());
+		var heatPump = sc.heatPump() == null ? null
+				: new SimHeatPump(sc.heatPump(), sc.zone(), sc.slotHours(), !sc.heatPump().controlled());
+		final var refHeatPump = sc.heatPump() == null ? null
+				: new SimHeatPump(sc.heatPump(), sc.zone(), sc.slotHours(), true);
 		var resources = new ArrayList<PlanableResource>();
 		if (pv != null) {
 			resources.add(pv);
 		}
 		if (ev != null && sc.ev().controlled()) {
 			resources.add(ev);
+		}
+		if (heatPump != null && sc.heatPump().controlled()) {
+			resources.add(heatPump);
 		}
 		if (battery != null) {
 			resources.add(battery);
@@ -134,6 +154,10 @@ public final class Simulation {
 				if (pv != null) {
 					pv.setForecast(this.pvForecast(t, horizon));
 				}
+				if (heatPump != null) {
+					heatPump.setForecast(this.outdoorForecast(t, horizon),
+							slots.subList(t, t + horizon).stream().map(Scenario.Slot::start).toList());
+				}
 				if (!resources.isEmpty()) {
 					result = DpArbitration.runDetailed(resources, buy, sell, importW, exportW, baseLoadW,
 							sc.planning().maxRounds(), sc.planning().convergenceThresholdFraction(),
@@ -166,18 +190,39 @@ public final class Simulation {
 				evSoc = executed.soc();
 				refEvW = refEv.execute(k).powerW();
 			}
+			var heatPumpW = 0.0;
+			var heatW = 0.0;
+			var gasEur = 0.0;
+			var roomC = Double.NaN;
+			String zoneMode = null;
+			var refHeatPumpW = 0.0;
+			var refGasEur = 0.0;
+			var refRoomC = Double.NaN;
+			if (heatPump != null) {
+				var executed = heatPump.execute(k, now.start(), now.outdoorC(), actualBuy);
+				heatPumpW = executed.electricW();
+				heatW = executed.heatW();
+				gasEur = executed.gasEur();
+				roomC = executed.roomC();
+				zoneMode = executed.zoneMode();
+				var ref = refHeatPump.execute(k, now.start(), now.outdoorC(), actualBuy);
+				refHeatPumpW = ref.electricW();
+				refGasEur = ref.gasEur();
+				refRoomC = ref.roomC();
+				this.heatPumpTotals = new HeatPumpTotals(heatPump.comfortKh(), refHeatPump.comfortKh());
+			}
 			var batteryW = 0.0;
 			var degradation = 0.0;
 			String batteryMode = null;
 			var soc = Double.NaN;
 			if (battery != null) {
-				var executed = battery.execute(now.loadW() - pvW + evW, k);
+				var executed = battery.execute(now.loadW() - pvW + evW + heatPumpW, k);
 				batteryW = executed.chargeW();
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();
 				soc = battery.soc();
 			}
-			var gridW = now.loadW() - pvW + evW + batteryW;
+			var gridW = now.loadW() - pvW + evW + heatPumpW + batteryW;
 			var plannedGridW = baseLoadW[k];
 			if (result != null) {
 				for (var plan : result.plans().values()) {
@@ -186,7 +231,7 @@ public final class Simulation {
 			}
 
 			// References on the same quarter.
-			var refNoBatteryGridW = now.loadW() - pvAvailableW + refEvW;
+			var refNoBatteryGridW = now.loadW() - pvAvailableW + refEvW + refHeatPumpW;
 			var refSelfGridW = refNoBatteryGridW;
 			var refSelfWear = 0.0;
 			var refSelfSoc = Double.NaN;
@@ -201,7 +246,9 @@ public final class Simulation {
 					gridW, actualBuy, actualSell, this.cost(gridW, actualBuy, actualSell), degradation, plannedGridW,
 					result == null ? 0 : result.rounds(), refNoBatteryGridW,
 					this.cost(refNoBatteryGridW, actualBuy, actualSell), refSelfGridW,
-					this.cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc, evW, evMode, evSoc, refEvW));
+					this.cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc, evW, evMode, evSoc, refEvW,
+					heatPumpW, heatW, gasEur, roomC, zoneMode, refHeatPumpW, refGasEur, refRoomC,
+					now.outdoorC() == null ? Double.NaN : now.outdoorC()));
 		}
 		if (ev != null) {
 			this.evTotals = new EvTotals(ev.chargedKwh(), ev.shortfallKwh(), refEv.chargedKwh(),
@@ -211,6 +258,25 @@ public final class Simulation {
 	}
 
 	private EvTotals evTotals;
+	private HeatPumpTotals heatPumpTotals;
+
+	/**
+	 * The heat pump's comfort over the last run.
+	 *
+	 * @param comfortKh    EMS: degree hours below the targets
+	 * @param refComfortKh thermostat: degree hours below the targets
+	 */
+	public record HeatPumpTotals(double comfortKh, double refComfortKh) {
+	}
+
+	/**
+	 * The heat pump's comfort over the last run.
+	 *
+	 * @return the totals, or null without a heat pump
+	 */
+	public HeatPumpTotals heatPumpTotals() {
+		return this.heatPumpTotals;
+	}
 
 	/**
 	 * The car's totals of the last run.
@@ -355,6 +421,24 @@ public final class Simulation {
 		}
 		var seconds = java.time.Duration.between(slots.get(0).start(), slots.get(1).start()).getSeconds();
 		return (int) Math.round(86_400.0 / seconds);
+	}
+
+	/**
+	 * The outdoor temperature forecast at quarter {@code t}: the slots'
+	 * forecast column where there is one, else the actual.
+	 *
+	 * @param t       the current quarter's index
+	 * @param horizon the number of quarters planned
+	 * @return one value per quarter of the horizon
+	 */
+	double[] outdoorForecast(int t, int horizon) {
+		var out = new double[horizon];
+		for (var h = 0; h < horizon; h++) {
+			var slot = this.scenario.slots().get(t + h);
+			out[h] = slot.outdoorForecastC() != null ? slot.outdoorForecastC()
+					: slot.outdoorC() != null ? slot.outdoorC() : 10;
+		}
+		return out;
 	}
 
 	/**

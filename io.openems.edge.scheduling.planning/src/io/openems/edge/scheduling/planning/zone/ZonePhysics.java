@@ -2,7 +2,6 @@ package io.openems.edge.scheduling.planning.zone;
 
 import io.openems.edge.scheduling.algorithm.StateTransitionFunction;
 import io.openems.edge.scheduling.algorithm.StateTransitionResult;
-import io.openems.edge.scheduling.algorithm.TimeSlot;
 
 /**
  * The State-Transition Function of a single-node Comfort Zone: the room air
@@ -45,7 +44,7 @@ public final class ZonePhysics implements StateTransitionFunction<ComfortZoneMod
 		}
 		this.config = config;
 		this.decay = Math.exp(
-				-config.transmissionWPerK() * TimeSlot.DURATION_HOURS / (config.capacityKwhPerK() * 1000.0));
+				-config.transmissionWPerK() * config.slotHours() / (config.capacityKwhPerK() * 1000.0));
 	}
 
 	@Override
@@ -64,16 +63,23 @@ public final class ZonePhysics implements StateTransitionFunction<ComfortZoneMod
 
 		var modePowerW = mode.isBoost() ? config.maxPowerW() : config.nominalPowerW();
 		var capW = Math.max(0, Math.min(modePowerW, availablePowerW));
-		var efficiency = this.efficiency(outdoorC, currentState);
+		var efficiency = this.efficiency(outdoorC, currentState)
+				* (mode.isBoost() ? this.config.boostEfficiencyFactor() : 1);
 		var maxThermalW = capW * efficiency;
+		var boostLimit = config.boostLimitW();
+		if (mode.isBoost() && boostLimit != null && boostLimit.length > 0) {
+			maxThermalW = Math.min(maxThermalW, boostLimit[Math.min(slot, boostLimit.length - 1)]);
+		}
 
-		var neededW = this.thermalPowerToReach(currentState, goalC, outdoorC);
+		// The heat gains act as a warmer outside.
+		var effectiveOutdoorC = outdoorC + this.config.gainsW() / this.config.transmissionWPerK();
+		var neededW = this.thermalPowerToReach(currentState, goalC, effectiveOutdoorC);
 		var thermalW = heating //
 				? Math.max(0, Math.min(maxThermalW, neededW)) //
 				: Math.min(0, Math.max(-maxThermalW, neededW));
 
-		var endC = this.endTemperature(currentState, thermalW, outdoorC);
-		var energyUsedWh = Math.abs(thermalW) / efficiency * TimeSlot.DURATION_HOURS;
+		var endC = this.endTemperature(currentState, thermalW, effectiveOutdoorC);
+		var energyUsedWh = Math.abs(thermalW) / efficiency * this.config.slotHours();
 		return new StateTransitionResult(energyUsedWh, endC);
 	}
 

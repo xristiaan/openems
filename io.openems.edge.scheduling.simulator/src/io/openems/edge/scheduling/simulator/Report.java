@@ -41,6 +41,20 @@ final class Report {
 	 * @return the summary as JSON
 	 */
 	static JsonObject summary(Scenario scenario, List<Simulation.Quarter> quarters, Simulation.EvTotals ev) {
+		return summary(scenario, quarters, ev, null);
+	}
+
+	/**
+	 * The totals, with the car's and the heat pump's.
+	 *
+	 * @param scenario the scenario
+	 * @param quarters the simulated quarters
+	 * @param ev       the car's totals, or null
+	 * @param heatPump the heat pump's comfort, or null
+	 * @return the summary as JSON
+	 */
+	static JsonObject summary(Scenario scenario, List<Simulation.Quarter> quarters, Simulation.EvTotals ev,
+			Simulation.HeatPumpTotals heatPump) {
 		final var kwh = scenario.slotHours() / 1000;
 		var json = new JsonObject();
 		json.addProperty("name", scenario.name());
@@ -77,13 +91,16 @@ final class Report {
 			car.addProperty("uncontrolledShortfallKwh", round(ev.refShortfallKwh()));
 			json.add("ev", car);
 		}
+		if (heatPump != null) {
+			json.add("heatPump", heatPumpSummary(kwh, quarters, heatPump));
+		}
 
 		var ems = totals(kwh, quarters, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
-				Simulation.Quarter::degradationEur);
+				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur);
 		var noBattery = totals(kwh, quarters, Simulation.Quarter::refNoBatteryGridW,
-				Simulation.Quarter::refNoBatteryCostEur, q -> 0);
+				Simulation.Quarter::refNoBatteryCostEur, q -> 0, Simulation.Quarter::refGasEur);
 		var self = totals(kwh, quarters, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
-				Simulation.Quarter::refSelfWearEur);
+				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur);
 		json.add("ems", ems);
 		json.add("referenceNoBattery", noBattery);
 		if (scenario.battery() != null) {
@@ -101,7 +118,8 @@ final class Report {
 	private static JsonObject totals(double kwh, List<Simulation.Quarter> quarters,
 			ToDoubleFunction<Simulation.Quarter> grid,
 			ToDoubleFunction<Simulation.Quarter> cost,
-			ToDoubleFunction<Simulation.Quarter> wear) {
+			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas) {
+		var gasEur = 0.0;
 		var imported = 0.0;
 		var exported = 0.0;
 		var energy = 0.0;
@@ -113,6 +131,7 @@ final class Report {
 			exported += Math.max(0, -g) * kwh;
 			energy += cost.applyAsDouble(q);
 			wearing += wear.applyAsDouble(q);
+			gasEur += gas.applyAsDouble(q);
 			peak = Math.max(peak, g);
 		}
 		var json = new JsonObject();
@@ -121,7 +140,41 @@ final class Report {
 		json.addProperty("peakImportW", Math.round(peak));
 		json.addProperty("energyEur", round(energy));
 		json.addProperty("wearEur", round(wearing));
-		json.addProperty("totalEur", round(energy + wearing));
+		if (gasEur != 0) {
+			json.addProperty("gasEur", round(gasEur));
+		}
+		json.addProperty("totalEur", round(energy + wearing + gasEur));
+		return json;
+	}
+
+	private static JsonObject heatPumpSummary(double kwh, List<Simulation.Quarter> quarters,
+			Simulation.HeatPumpTotals totals) {
+		var electric = 0.0;
+		var refElectric = 0.0;
+		var heat = 0.0;
+		var gas = 0.0;
+		var refGas = 0.0;
+		var minRoom = Double.MAX_VALUE;
+		var refMinRoom = Double.MAX_VALUE;
+		for (var q : quarters) {
+			electric += q.heatPumpW() * kwh;
+			refElectric += q.refHeatPumpW() * kwh;
+			heat += q.heatW() * kwh;
+			gas += q.gasEur();
+			refGas += q.refGasEur();
+			minRoom = Math.min(minRoom, q.roomC());
+			refMinRoom = Math.min(refMinRoom, q.refRoomC());
+		}
+		var json = new JsonObject();
+		json.addProperty("electricKwh", round(electric));
+		json.addProperty("heatKwh", round(heat));
+		json.addProperty("gasEur", round(gas));
+		json.addProperty("comfortDeficitKh", round(totals.comfortKh()));
+		json.addProperty("minRoomC", round(minRoom));
+		json.addProperty("thermostatElectricKwh", round(refElectric));
+		json.addProperty("thermostatGasEur", round(refGas));
+		json.addProperty("thermostatComfortDeficitKh", round(totals.refComfortKh()));
+		json.addProperty("thermostatMinRoomC", round(refMinRoom));
 		return json;
 	}
 
@@ -140,7 +193,8 @@ final class Report {
 		var csv = new StringBuilder("start;loadW;pvAvailableW;pvW;pvMode;batteryW;batteryMode;soc;gridW;"
 				+ "plannedGridW;buyEurPerKwh;sellEurPerKwh;costEur;wearEur;rounds;"
 				+ "refNoBatteryGridW;refNoBatteryCostEur;refSelfGridW;refSelfCostEur;refSelfWearEur;refSelfSoc;"
-				+ "evW;evMode;evSoc;refEvW\n");
+				+ "evW;evMode;evSoc;refEvW;heatPumpW;heatW;gasEur;roomC;zoneMode;refHeatPumpW;refGasEur;refRoomC;"
+				+ "outdoorC\n");
 		for (var q : quarters) {
 			csv.append(String.join(";", q.start().toString(), w(q.loadW()), w(q.pvAvailableW()), w(q.pvW()),
 					str(q.pvMode()), w(q.batteryW()), str(q.batteryMode()), frac(q.soc()), w(q.gridW()),
@@ -148,11 +202,17 @@ final class Report {
 					eur(q.degradationEur()), String.valueOf(q.rounds()), w(q.refNoBatteryGridW()),
 					eur(q.refNoBatteryCostEur()), w(q.refSelfGridW()), eur(q.refSelfCostEur()),
 					eur(q.refSelfWearEur()), frac(q.refSelfSoc()), w(q.evW()), str(q.evMode()), frac(q.evSoc()),
-					w(q.refEvW()))).append('\n');
+					w(q.refEvW()), w(q.heatPumpW()), w(q.heatW()), eur(q.gasEur()), temp(q.roomC()),
+					str(q.zoneMode()), w(q.refHeatPumpW()), eur(q.refGasEur()), temp(q.refRoomC()),
+					temp(q.outdoorC()))).append('\n');
 		}
 		Files.writeString(dir.resolve(baseName + ".csv"), csv, StandardCharsets.UTF_8);
 		var gson = new GsonBuilder().setPrettyPrinting().create();
 		Files.writeString(dir.resolve(baseName + ".summary.json"), gson.toJson(summary), StandardCharsets.UTF_8);
+	}
+
+	private static String temp(double v) {
+		return Double.isNaN(v) ? "" : String.format(java.util.Locale.ROOT, "%.2f", v);
 	}
 
 	private static String w(double v) {

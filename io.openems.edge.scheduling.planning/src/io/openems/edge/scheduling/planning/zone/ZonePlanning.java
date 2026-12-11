@@ -35,8 +35,8 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 	static final double BUCKET_K = 0.1;
 	/** The table covers the physical limits and this much beyond them, in K. */
 	static final double BUCKET_MARGIN_K = 5.0;
-	/** How far ahead BOOST looks for the next target to pre-heat for: 8 hours. */
-	static final int PREHEAT_SLOTS = 32;
+	/** How far ahead BOOST looks for the next target to pre-heat for, in hours. */
+	static final double PREHEAT_HOURS = 8;
 
 	/**
 	 * The Deviation Cost: {@code a · d + b · d²} in € per hour for a deviation
@@ -67,14 +67,14 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 	 * The deviation-cost target per slot. The costs are per hour, so they are
 	 * multiplied by the slot length. When cooling, being too warm is the
 	 * uncomfortable side, so the below and above costs swap. Within
-	 * {@link #PREHEAT_SLOTS} before a more demanding target the other side costs
+	 * {@link #PREHEAT_HOURS} before a more demanding target the other side costs
 	 * nothing: the setback is a minimum there, so pre-heating isn't penalised.
 	 *
 	 * @param slotCount the number of slots
 	 * @return one target per slot
 	 */
 	public List<SlotTarget> targets(int slotCount) {
-		var hours = TimeSlot.DURATION_HOURS;
+		var hours = this.physics.slotHours();
 		var c = this.cost;
 		var targets = new ArrayList<SlotTarget>(slotCount);
 		for (var i = 0; i < slotCount; i++) {
@@ -93,7 +93,7 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 	}
 
 	/**
-	 * The most demanding schedule target from this slot to {@link #PREHEAT_SLOTS}
+	 * The most demanding schedule target from this slot to {@link #PREHEAT_HOURS}
 	 * ahead: the highest when heating, the lowest when cooling. BOOST aims for
 	 * it, so the room can be heated (cooled) before a comfort period starts.
 	 *
@@ -103,7 +103,8 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 	double targetAheadC(int slot) {
 		var last = this.scheduleC.length - 1;
 		var result = this.scheduleC[Math.min(slot, last)];
-		for (var i = slot + 1; i <= Math.min(slot + PREHEAT_SLOTS, last); i++) {
+		var preheatSlots = (int) Math.round(PREHEAT_HOURS / this.physics.slotHours());
+		for (var i = slot + 1; i <= Math.min(slot + preheatSlots, last); i++) {
 			result = this.physics.heating() ? Math.max(result, this.scheduleC[i]) : Math.min(result, this.scheduleC[i]);
 		}
 		return result;
@@ -112,7 +113,7 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 	/**
 	 * The set point a mode's physics aims for (the Set-Point Translation
 	 * Mapping): ON and FORCED the target (the external set point if given),
-	 * BOOST the most demanding target of the coming {@link #PREHEAT_SLOTS} plus
+	 * BOOST the most demanding target of the coming {@link #PREHEAT_HOURS} plus
 	 * {@code BoostOffset} (minus when cooling), so it can pre-heat (pre-cool),
 	 * FORCED_BOOST the external set point, else like BOOST. OFF has none: the
 	 * physics only protects against frost (overheating).
@@ -121,7 +122,7 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 	 * @param slot the slot index
 	 * @return the set point in °C, or null for OFF
 	 */
-	Double setpointFor(ComfortZoneMode mode, int slot) {
+	public Double setpointFor(ComfortZoneMode mode, int slot) {
 		var schedule = this.scheduleC[Math.min(slot, this.scheduleC.length - 1)];
 		var boosted = this.targetAheadC(slot) + (this.physics.heating() ? this.boostOffsetK : -this.boostOffsetK);
 		return switch (mode) {
@@ -203,7 +204,7 @@ public record ZonePlanning(ZonePhysicsConfig physics, ZoneModeSwitchingMatrix ma
 		var endC = new double[slotCount];
 		for (var i = 0; i < slotCount; i++) {
 			var slot = plan.slots().get(i);
-			powerW[i] = slot.energyUsedWh() / TimeSlot.DURATION_HOURS;
+			powerW[i] = slot.energyUsedWh() / this.physics.slotHours();
 			costEur[i] = slot.costEur();
 			modes[i] = slot.mode().name();
 			endC[i] = slot.endState();
