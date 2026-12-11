@@ -26,10 +26,12 @@ final class SimBattery implements PlanableResource {
 	private double soc;
 	private BatteryMode priorMode = BatteryMode.OFF;
 	private BatteryPlanning.Result lastPlan;
+	private final double slotHours;
 
-	SimBattery(Scenario.Battery battery) {
+	SimBattery(Scenario.Battery battery, double slotHours) {
 		this.settings = battery.settings();
-		this.physics = new BatteryPhysics(battery.settings().physics());
+		this.slotHours = slotHours;
+		this.physics = new BatteryPhysics(battery.settings().physics(), slotHours * 3600);
 		this.soc = battery.initialSoc();
 	}
 
@@ -83,7 +85,7 @@ final class SimBattery implements PlanableResource {
 			var result = this.physics.apply(this.soc, mode, 0, 0, planned.targetSetpoint());
 			this.soc = result.nextState();
 			this.priorMode = mode;
-			return new Executed(mode, result.energyUsedWh() / TimeSlot.DURATION_HOURS, result.deviceCostEur());
+			return new Executed(mode, result.energyUsedWh() / this.slotHours, result.deviceCostEur());
 		}
 		return this.step(mode, residualW);
 	}
@@ -100,7 +102,7 @@ final class SimBattery implements PlanableResource {
 		var result = this.physics.apply(this.soc, mode, 0, -residualW, null);
 		this.soc = result.nextState();
 		this.priorMode = mode;
-		return new Executed(mode, result.energyUsedWh() / TimeSlot.DURATION_HOURS, result.deviceCostEur());
+		return new Executed(mode, result.energyUsedWh() / this.slotHours, result.deviceCostEur());
 	}
 
 	/**

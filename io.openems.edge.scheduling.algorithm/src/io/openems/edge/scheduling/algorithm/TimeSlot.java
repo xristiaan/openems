@@ -38,12 +38,43 @@ package io.openems.edge.scheduling.algorithm;
  *                                   consumption-positive; <em>negative</em>
  *                                   for a producing resource (PV), meaning
  *                                   "produce at most this much"
+ * @param durationHours          the slot's length, in hours: a quarter on
+ *                                   the Pi; an hour for fast year
+ *                                   simulations. All slots of a plan have the
+ *                                   same length.
  */
 public record TimeSlot(double buyPriceEurPerKwh, double sellPriceEurPerKwh, double restOfSiteW,
-		double curtailableW, double exportCapacityW, double availablePowerW) {
+		double curtailableW, double exportCapacityW, double availablePowerW, double durationHours) {
 
-	/** The length of a slot, in hours. */
+	/** The default length of a slot, in hours: a quarter. */
 	public static final double DURATION_HOURS = 0.25;
+
+	/**
+	 * A quarter-hour slot.
+	 *
+	 * @param buyPriceEurPerKwh  see the record
+	 * @param sellPriceEurPerKwh see the record
+	 * @param restOfSiteW        see the record
+	 * @param curtailableW       see the record
+	 * @param exportCapacityW    see the record
+	 * @param availablePowerW    see the record
+	 */
+	public TimeSlot(double buyPriceEurPerKwh, double sellPriceEurPerKwh, double restOfSiteW, double curtailableW,
+			double exportCapacityW, double availablePowerW) {
+		this(buyPriceEurPerKwh, sellPriceEurPerKwh, restOfSiteW, curtailableW, exportCapacityW, availablePowerW,
+				DURATION_HOURS);
+	}
+
+	/**
+	 * The slot length of a plan: that of its slots, or the default for an
+	 * empty plan.
+	 *
+	 * @param slots the plan's slots
+	 * @return the length in hours
+	 */
+	public static double durationHours(java.util.List<TimeSlot> slots) {
+		return slots.isEmpty() ? DURATION_HOURS : slots.get(0).durationHours();
+	}
 
 	/**
 	 * A slot with nothing curtailable and no export limit.
@@ -84,7 +115,7 @@ public record TimeSlot(double buyPriceEurPerKwh, double sellPriceEurPerKwh, doub
 	 * @return the cost in Euro; negative is a saving or income
 	 */
 	public double energyCostEur(double energyUsedWh) {
-		var restWh = this.restOfSiteW * DURATION_HOURS;
+		var restWh = this.restOfSiteW * this.durationHours;
 		return this.gridBillEur(restWh + energyUsedWh) - this.gridBillEur(restWh);
 	}
 
@@ -93,12 +124,12 @@ public record TimeSlot(double buyPriceEurPerKwh, double sellPriceEurPerKwh, doub
 			return gridWh / 1000.0 * this.buyPriceEurPerKwh;
 		}
 		var surplusWh = -gridWh;
-		var curtailableWh = Math.min(surplusWh, this.curtailableW * DURATION_HOURS);
+		var curtailableWh = Math.min(surplusWh, this.curtailableW * this.durationHours);
 		var mustExportWh = surplusWh - curtailableWh;
 		// Curtailable production is exported only where it pays, and only as
 		// far as the export capacity left over allows.
 		var exportedCurtailableWh = this.sellPriceEurPerKwh > 0
-				? Math.min(curtailableWh, Math.max(0, this.exportCapacityW * DURATION_HOURS - mustExportWh))
+				? Math.min(curtailableWh, Math.max(0, this.exportCapacityW * this.durationHours - mustExportWh))
 				: 0;
 		return -(mustExportWh + exportedCurtailableWh) / 1000.0 * this.sellPriceEurPerKwh;
 	}

@@ -74,7 +74,7 @@ public final class BatteryPlanning {
 		var table = PlanTableBuilder.build(model, slots, targets);
 		var plan = ExecutionPlanCalculator.walk(table, slots, targets, currentSoc, priorMode, lockRemaining);
 
-		var slotHours = BatteryPhysics.SLOT_DURATION_SECONDS / 3600.0;
+		var slotHours = TimeSlot.durationHours(slots);
 		var slotCount = plan.slots().size();
 		var powerPerSlotW = new double[slotCount];
 		var costPerSlotEur = new double[slotCount];
@@ -101,7 +101,7 @@ public final class BatteryPlanning {
 		var capacityKwh = physicsConfig.nominalCapacityWh() / 1000.0;
 		TerminalValue terminalValue = endSoc -> endSoc * capacityKwh * valueEurPerKwh;
 
-		var physics = new BatteryPhysics(physicsConfig);
+		var physics = new BatteryPhysics(physicsConfig, TimeSlot.durationHours(slots) * 3600);
 		var modes = java.util.Arrays.stream(BatteryMode.values()).filter(physics::isEnabled)
 				.toArray(BatteryMode[]::new);
 		return new PlanableResourceModel<>(modes, SOC_BUCKETS, new BatteryModeSwitchingMatrix(), physics,

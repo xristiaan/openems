@@ -188,4 +188,14 @@ class BatteryPhysicsTest {
 		assertTrue(physics(true).apply(0.50, BatteryMode.FORCED, 0, -2_000, null).energyUsedWh() < 0,
 				"FORCED without a set-point is ON again: discharges into the shortfall");
 	}
+
+	@Test
+	void anHourSlotMovesFourTimesTheEnergyOfAQuarter() {
+		var config = new BatteryPhysicsConfig(CAPACITY_WH, 0.20, 0.80, 0.10, 0.90, 0.25, 0.25, 0.50, 0.50, 0.25, 0.50,
+				0.50, 1.00, 0.95, 0.95, 0.10, 2.0, false, false);
+		var quarter = new BatteryPhysics(config).apply(0.50, BatteryMode.ON, 0, 10_000, null);
+		var hour = new BatteryPhysics(config, 3600).apply(0.50, BatteryMode.ON, 0, 10_000, null);
+		assertEquals(4 * quarter.energyUsedWh(), hour.energyUsedWh(), 1e-6);
+		assertEquals(0.50 + 4 * (quarter.nextState() - 0.50), hour.nextState(), 1e-9);
+	}
 }

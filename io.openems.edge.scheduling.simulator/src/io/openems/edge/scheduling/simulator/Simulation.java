@@ -25,8 +25,6 @@ import io.openems.edge.scheduling.planning.battery.BatteryMode;
  */
 public final class Simulation {
 
-	private static final double HOURS = 0.25;
-
 	private final Scenario scenario;
 
 	/**
@@ -87,11 +85,11 @@ public final class Simulation {
 	public List<Quarter> run() throws PlanningException {
 		var sc = this.scenario;
 		final var slots = sc.slots();
-		var battery = sc.battery() == null ? null : new SimBattery(sc.battery());
-		final var selfBattery = sc.battery() == null ? null : new SimBattery(sc.battery());
+		var battery = sc.battery() == null ? null : new SimBattery(sc.battery(), sc.slotHours());
+		final var selfBattery = sc.battery() == null ? null : new SimBattery(sc.battery(), sc.slotHours());
 		var pv = sc.pv() == null ? null : new SimPv(sc.pv());
-		var ev = sc.ev() == null ? null : new SimEv(sc.ev(), !sc.ev().controlled());
-		final var refEv = sc.ev() == null ? null : new SimEv(sc.ev(), true);
+		var ev = sc.ev() == null ? null : new SimEv(sc.ev(), !sc.ev().controlled(), sc.slotHours());
+		final var refEv = sc.ev() == null ? null : new SimEv(sc.ev(), true, sc.slotHours());
 		var resources = new ArrayList<PlanableResource>();
 		if (pv != null) {
 			resources.add(pv);
@@ -138,7 +136,8 @@ public final class Simulation {
 				}
 				if (!resources.isEmpty()) {
 					result = DpArbitration.runDetailed(resources, buy, sell, importW, exportW, baseLoadW,
-							sc.planning().maxRounds(), sc.planning().convergenceThresholdFraction());
+							sc.planning().maxRounds(), sc.planning().convergenceThresholdFraction(),
+							sc.slotHours());
 				}
 				k = 0;
 				planLength = horizon;
@@ -199,10 +198,10 @@ public final class Simulation {
 			}
 
 			out.add(new Quarter(now.start(), now.loadW(), pvAvailableW, pvW, pvMode, batteryW, batteryMode, soc,
-					gridW, actualBuy, actualSell, cost(gridW, actualBuy, actualSell), degradation, plannedGridW,
+					gridW, actualBuy, actualSell, this.cost(gridW, actualBuy, actualSell), degradation, plannedGridW,
 					result == null ? 0 : result.rounds(), refNoBatteryGridW,
-					cost(refNoBatteryGridW, actualBuy, actualSell), refSelfGridW,
-					cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc, evW, evMode, evSoc, refEvW));
+					this.cost(refNoBatteryGridW, actualBuy, actualSell), refSelfGridW,
+					this.cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc, evW, evMode, evSoc, refEvW));
 		}
 		if (ev != null) {
 			this.evTotals = new EvTotals(ev.chargedKwh(), ev.shortfallKwh(), refEv.chargedKwh(),
@@ -265,8 +264,8 @@ public final class Simulation {
 		return Math.max(1, n);
 	}
 
-	private static double cost(double gridW, double buy, double sell) {
-		var kwh = gridW * HOURS / 1000;
+	private double cost(double gridW, double buy, double sell) {
+		var kwh = gridW * this.scenario.slotHours() / 1000;
 		return kwh * (kwh >= 0 ? buy : sell);
 	}
 

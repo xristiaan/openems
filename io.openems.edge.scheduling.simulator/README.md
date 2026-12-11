@@ -92,7 +92,10 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   NORMAL band, into the grid as far as the site doesn't use it), both at the FORCED C-rates and
   executed as planned whatever the actual residual. Without them the battery only absorbs
   surplus and provides shortfall.
-- `slots` must be consecutive quarters. `loadW` is the site's own consumption without
+- `slots` must follow each other at a constant spacing, which is the slot length the planning
+  uses: quarters like on the Pi, or hours for fast year simulations (`horizonSlots` then counts
+  hours; EV `minSlotsInMode` too). With hour slots planned once a day a year takes about 10 s,
+  for 3-5 % less saving than quarters planned every quarter (7207HS-23). `loadW` is the site's own consumption without
   battery and PV; `pvW` what PV could produce uncurtailed.
 - Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`, per quarter, no netting
   (saldering). Selling earns the market price without energy tax or VAT back: leave `tax`

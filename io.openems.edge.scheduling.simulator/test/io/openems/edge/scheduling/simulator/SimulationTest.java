@@ -82,6 +82,34 @@ class SimulationTest {
 				"executes the plan's grid trading between the daily plans");
 	}
 
+	@Test
+	void hourSlotsGiveAboutTheSameResultAsQuarters() throws Exception {
+		var quarterSc = Scenario.parse(scenario(true, "perfect"));
+		var quarterSummary = Report.summary(quarterSc, new Simulation(quarterSc).run(), null);
+		// The same days in hour slots: every fourth quarter.
+		var json = scenario(true, "perfect");
+		var quarters = json.getAsJsonArray("slots");
+		var hours = new JsonArray();
+		for (var i = 0; i < quarters.size(); i += 4) {
+			hours.add(quarters.get(i));
+		}
+		json.add("slots", hours);
+		var planning = new JsonObject();
+		planning.addProperty("horizonSlots", 24);
+		json.add("planning", planning);
+		var sc = Scenario.parse(json);
+		assertEquals(1.0, sc.slotHours(), 1e-9);
+		var result = new Simulation(sc).run();
+		for (var q : result) {
+			assertEquals(q.loadW() - q.pvW() + q.batteryW(), q.gridW(), 1e-6);
+		}
+		var hourSummary = Report.summary(sc, result, null);
+		var loadQuarter = quarterSummary.get("loadKwh").getAsDouble();
+		var loadHour = hourSummary.get("loadKwh").getAsDouble();
+		assertEquals(loadQuarter, loadHour, 0.05 * loadQuarter);
+		assertTrue(hourSummary.get("savingVsNoBatteryEur").getAsDouble() > 0, hourSummary.toString());
+	}
+
 	private static JsonObject perfectLoad(boolean daily) {
 		var planning = new JsonObject();
 		planning.addProperty("loadForecast", "perfect");

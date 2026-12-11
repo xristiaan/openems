@@ -59,7 +59,7 @@ public final class PvPlanning {
 	 */
 	public static Result plan(List<TimeSlot> slots, PvPhysicsConfig physicsConfig, Double setpointW,
 			PvMode priorMode) {
-		var physics = new PvPhysics(physicsConfig);
+		var physics = new PvPhysics(physicsConfig, TimeSlot.durationHours(slots) * 3600);
 
 		// Deviation cost is 0 for PV (producing less than the limit because
 		// of clouds isn't a deviation) and there's no deadline: the energy
@@ -75,7 +75,7 @@ public final class PvPlanning {
 		// currentState is ignored by the physics (stateless).
 		var plan = ExecutionPlanCalculator.walk(table, slots, targets, 0, priorMode, 0);
 
-		var slotHours = PvPhysics.SLOT_DURATION_SECONDS / 3600.0;
+		var slotHours = TimeSlot.durationHours(slots);
 		var slotCount = plan.slots().size();
 		var powerPerSlotW = new double[slotCount];
 		var costPerSlotEur = new double[slotCount];

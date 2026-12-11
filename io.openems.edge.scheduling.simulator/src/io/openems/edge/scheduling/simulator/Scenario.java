@@ -33,6 +33,19 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		Pv pv, Ev ev, List<Slot> slots) {
 
 	/**
+	 * The slot length, from the slots' spacing: normally a quarter, an hour
+	 * for fast year simulations.
+	 *
+	 * @return the length in hours
+	 */
+	public double slotHours() {
+		if (this.slots.size() < 2) {
+			return 0.25;
+		}
+		return Duration.between(this.slots.get(0).start(), this.slots.get(1).start()).getSeconds() / 3600.0;
+	}
+
+	/**
 	 * The grid connection.
 	 *
 	 * @param importCapacityW the most the site may import, in W
@@ -304,9 +317,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 			if (Double.isNaN(s.spotEurPerKwh())) {
 				throw new IllegalArgumentException("Slot " + s.start() + " has no spotEurPerKwh");
 			}
-			// Normally quarters. Any constant spacing is accepted (each slot
-			// still counts as a quarter of an hour of energy), for the
-			// rescaled hour-slot runs in test-data/rekenmodule-scenario.mjs.
+			// Normally quarters; any constant spacing is the slot length.
 			if (i > 1 && !Duration.between(slots.get(i - 1).start(), s.start())
 					.equals(Duration.between(slots.get(0).start(), slots.get(1).start()))) {
 				throw new IllegalArgumentException("Slot " + s.start() + " does not follow at the same spacing");

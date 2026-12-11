@@ -34,9 +34,12 @@ final class SimEv implements PlanableResource {
 	private double chargedKwh;
 	private double shortfallKwh;
 
-	SimEv(Scenario.Ev ev, boolean dumb) {
+	private final double slotHours;
+
+	SimEv(Scenario.Ev ev, boolean dumb, double slotHours) {
 		this.ev = ev;
 		this.dumb = dumb;
+		this.slotHours = slotHours;
 	}
 
 	@Override
@@ -102,7 +105,7 @@ final class SimEv implements PlanableResource {
 
 	private int departureSlot() {
 		var seconds = Duration.between(this.now, this.session.depart()).getSeconds();
-		return (int) Math.ceil(seconds / EvPhysics.SLOT_DURATION_SECONDS);
+		return (int) Math.ceil(seconds / (this.slotHours * 3600));
 	}
 
 	@Override
@@ -126,7 +129,7 @@ final class SimEv implements PlanableResource {
 		if (this.session == null) {
 			return new Executed(null, 0, Double.NaN);
 		}
-		var physics = new EvPhysics(this.ev.settings().physics(), 1);
+		var physics = new EvPhysics(this.ev.settings().physics(), 1, this.slotHours * 3600);
 		EvMode mode;
 		double budgetW;
 		if (this.dumb) {
@@ -138,7 +141,7 @@ final class SimEv implements PlanableResource {
 		} else {
 			var planned = this.lastPlan.plan().slots().get(slot);
 			mode = planned.mode();
-			budgetW = planned.energyUsedWh() / TimeSlot.DURATION_HOURS;
+			budgetW = planned.energyUsedWh() / this.slotHours;
 		}
 		var result = physics.apply(this.soc, mode, 0, budgetW, this.session.targetSoc());
 		this.soc = result.nextState();
@@ -148,7 +151,7 @@ final class SimEv implements PlanableResource {
 			this.lockRemaining = Math.max(0, this.lockRemaining - 1);
 		}
 		this.priorMode = mode;
-		var powerW = result.energyUsedWh() / TimeSlot.DURATION_HOURS;
+		var powerW = result.energyUsedWh() / this.slotHours;
 		this.chargedKwh += result.energyUsedWh() / 1000;
 		return new Executed(mode, powerW, this.soc);
 	}

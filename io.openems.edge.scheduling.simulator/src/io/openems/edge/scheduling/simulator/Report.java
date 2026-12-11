@@ -17,7 +17,6 @@ import com.google.gson.JsonObject;
  */
 final class Report {
 
-	private static final double KWH = 0.25 / 1000;
 
 	private Report() {
 	}
@@ -42,10 +41,12 @@ final class Report {
 	 * @return the summary as JSON
 	 */
 	static JsonObject summary(Scenario scenario, List<Simulation.Quarter> quarters, Simulation.EvTotals ev) {
+		final var kwh = scenario.slotHours() / 1000;
 		var json = new JsonObject();
 		json.addProperty("name", scenario.name());
 		json.addProperty("from", quarters.get(0).start().toString());
-		json.addProperty("to", quarters.get(quarters.size() - 1).start().plusSeconds(900).toString());
+		json.addProperty("to", quarters.get(quarters.size() - 1).start()
+				.plusSeconds(Math.round(scenario.slotHours() * 3600)).toString());
 		json.addProperty("quarters", quarters.size());
 
 		var load = 0.0;
@@ -55,12 +56,12 @@ final class Report {
 		var discharged = 0.0;
 		var planError = 0.0;
 		for (var q : quarters) {
-			load += q.loadW() * KWH;
-			pvAvailable += q.pvAvailableW() * KWH;
-			pv += q.pvW() * KWH;
-			charged += Math.max(0, q.batteryW()) * KWH;
-			discharged += Math.max(0, -q.batteryW()) * KWH;
-			planError += Math.abs(q.gridW() - q.plannedGridW()) * KWH;
+			load += q.loadW() * kwh;
+			pvAvailable += q.pvAvailableW() * kwh;
+			pv += q.pvW() * kwh;
+			charged += Math.max(0, q.batteryW()) * kwh;
+			discharged += Math.max(0, -q.batteryW()) * kwh;
+			planError += Math.abs(q.gridW() - q.plannedGridW()) * kwh;
 		}
 		json.addProperty("loadKwh", round(load));
 		json.addProperty("pvAvailableKwh", round(pvAvailable));
@@ -77,11 +78,11 @@ final class Report {
 			json.add("ev", car);
 		}
 
-		var ems = totals(quarters, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
+		var ems = totals(kwh, quarters, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
 				Simulation.Quarter::degradationEur);
-		var noBattery = totals(quarters, Simulation.Quarter::refNoBatteryGridW,
+		var noBattery = totals(kwh, quarters, Simulation.Quarter::refNoBatteryGridW,
 				Simulation.Quarter::refNoBatteryCostEur, q -> 0);
-		var self = totals(quarters, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
+		var self = totals(kwh, quarters, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
 				Simulation.Quarter::refSelfWearEur);
 		json.add("ems", ems);
 		json.add("referenceNoBattery", noBattery);
@@ -97,7 +98,7 @@ final class Report {
 		return json;
 	}
 
-	private static JsonObject totals(List<Simulation.Quarter> quarters,
+	private static JsonObject totals(double kwh, List<Simulation.Quarter> quarters,
 			ToDoubleFunction<Simulation.Quarter> grid,
 			ToDoubleFunction<Simulation.Quarter> cost,
 			ToDoubleFunction<Simulation.Quarter> wear) {
@@ -108,8 +109,8 @@ final class Report {
 		var peak = 0.0;
 		for (var q : quarters) {
 			var g = grid.applyAsDouble(q);
-			imported += Math.max(0, g) * KWH;
-			exported += Math.max(0, -g) * KWH;
+			imported += Math.max(0, g) * kwh;
+			exported += Math.max(0, -g) * kwh;
 			energy += cost.applyAsDouble(q);
 			wearing += wear.applyAsDouble(q);
 			peak = Math.max(peak, g);

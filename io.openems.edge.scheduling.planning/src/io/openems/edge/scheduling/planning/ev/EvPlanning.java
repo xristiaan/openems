@@ -89,7 +89,7 @@ public final class EvPlanning {
 	 */
 	public static Result plan(List<TimeSlot> slots, Settings settings, double currentSoc, Session session,
 			EvMode priorMode, int lockRemaining) {
-		var physics = new EvPhysics(settings.physics(), session.departureSlot());
+		var physics = new EvPhysics(settings.physics(), session.departureSlot(), TimeSlot.durationHours(slots) * 3600);
 		var capacityKwh = settings.physics().capacityWh() / 1000.0;
 		var target = Math.min(session.targetSoc(), settings.physics().chargeLimitSoc());
 
@@ -107,7 +107,7 @@ public final class EvPlanning {
 		var plan = ExecutionPlanCalculator.walk(table, slots, targets, currentSoc,
 				priorMode == EvMode.FORCED ? EvMode.BOOST : priorMode, lockRemaining);
 
-		var slotHours = EvPhysics.SLOT_DURATION_SECONDS / 3600.0;
+		var slotHours = TimeSlot.durationHours(slots);
 		var slotCount = plan.slots().size();
 		var powerPerSlotW = new double[slotCount];
 		var costPerSlotEur = new double[slotCount];
@@ -157,7 +157,7 @@ public final class EvPlanning {
 			return soc -> Math.max(0, soc - target) * capacityKwh * extraEurPerKwh;
 		}
 		var slotsLeft = session.departureSlot() - slots.size();
-		var chargeableKwh = slotsLeft * c.maxPowerW() / 1000.0 * EvPhysics.SLOT_DURATION_SECONDS / 3600.0
+		var chargeableKwh = slotsLeft * c.maxPowerW() / 1000.0 * TimeSlot.durationHours(slots)
 				* c.chargeEfficiency();
 		return soc -> {
 			var neededKwh = Math.max(0, target - soc) * capacityKwh;

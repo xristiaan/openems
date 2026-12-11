@@ -20,15 +20,27 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 	private static final double BOOST_C_RATE_THRESHOLD = 0.5;
 
 	private final BatteryPhysicsConfig config;
+	private final double slotSeconds;
 
 	/**
-	 * Creates the physics for one planning cycle.
+	 * Creates the physics for one planning cycle, with quarter-hour slots.
 	 *
 	 * @param config a snapshot of this planning cycle's parameters,
 	 *                   including the live-read battery capacity
 	 */
 	public BatteryPhysics(BatteryPhysicsConfig config) {
+		this(config, SLOT_DURATION_SECONDS);
+	}
+
+	/**
+	 * Creates the physics for one planning cycle.
+	 *
+	 * @param config      a snapshot of this planning cycle's parameters
+	 * @param slotSeconds the slot length, in seconds
+	 */
+	public BatteryPhysics(BatteryPhysicsConfig config, double slotSeconds) {
 		this.config = config;
+		this.slotSeconds = slotSeconds;
 	}
 
 	/**
@@ -101,10 +113,10 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 		var bandEdgeWh = (charging ? band.max() : band.min()) * capacityWh;
 		var remainingBandRoomWh = Math.max(0, charging ? bandEdgeWh - eCurrentWh : eCurrentWh - bandEdgeWh);
 
-		var tTargetSeconds = targetSoc == null ? SLOT_DURATION_SECONDS
+		var tTargetSeconds = targetSoc == null ? this.slotSeconds
 				: Math.abs(targetSoc * capacityWh - eCurrentWh) / pW / efficiency * 3600.0;
 		var tBandLimitSeconds = remainingBandRoomWh / pW / efficiency * 3600.0;
-		var tSeconds = Math.min(Math.min(tTargetSeconds, tBandLimitSeconds), SLOT_DURATION_SECONDS);
+		var tSeconds = Math.min(Math.min(tTargetSeconds, tBandLimitSeconds), this.slotSeconds);
 		var tHours = tSeconds / 3600.0;
 
 		var eChangeWh = tHours * pW * efficiency * chargeDirection;

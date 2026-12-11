@@ -93,4 +93,15 @@ class TimeSlotTest {
 		var slot = new TimeSlot(BUY, SELL, -1_000, 1_000, Double.MAX_VALUE, 11_000);
 		assertEquals(SELL * 0.25, slot.energyCostEur(wh(1_000)), 1e-12);
 	}
+
+	@Test
+	void anHourSlotCostsTheRestOfTheSiteOverAnHour() {
+		// The rest of the site exports 1 kW: over a quarter 250 Wh, over an
+		// hour 1 kWh. Consuming 500 Wh is all from the surplus in the hour
+		// slot, only half of it in the quarter.
+		var quarter = new TimeSlot(0.30, 0.10, -1_000, 0, Double.MAX_VALUE, 0);
+		var hour = new TimeSlot(0.30, 0.10, -1_000, 0, Double.MAX_VALUE, 0, 1.0);
+		assertEquals(0.25 * 0.10 + 0.25 * 0.30, quarter.energyCostEur(500), 1e-9);
+		assertEquals(0.5 * 0.10, hour.energyCostEur(500), 1e-9);
+	}
 }

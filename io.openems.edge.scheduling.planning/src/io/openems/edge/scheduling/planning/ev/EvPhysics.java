@@ -18,6 +18,7 @@ public final class EvPhysics implements StateTransitionFunction<EvMode> {
 
 	private final EvPhysicsConfig config;
 	private final int departureSlot;
+	private final double slotSeconds;
 
 	/**
 	 * Creates the physics for one planning cycle.
@@ -27,8 +28,21 @@ public final class EvPhysics implements StateTransitionFunction<EvMode> {
 	 *                          {@link Integer#MAX_VALUE} if it stays
 	 */
 	public EvPhysics(EvPhysicsConfig config, int departureSlot) {
+		this(config, departureSlot, SLOT_DURATION_SECONDS);
+	}
+
+	/**
+	 * Creates the physics for one planning cycle.
+	 *
+	 * @param config        the parameters
+	 * @param departureSlot the first slot the car is gone, or
+	 *                          {@link Integer#MAX_VALUE} if it stays
+	 * @param slotSeconds   the slot length, in seconds
+	 */
+	public EvPhysics(EvPhysicsConfig config, int departureSlot, double slotSeconds) {
 		this.config = config;
 		this.departureSlot = departureSlot;
+		this.slotSeconds = slotSeconds;
 	}
 
 	/**
@@ -85,7 +99,7 @@ public final class EvPhysics implements StateTransitionFunction<EvMode> {
 		var limit = mode != EvMode.BOOST && targetSoc != null ? Math.min(targetSoc, c.chargeLimitSoc())
 				: c.chargeLimitSoc();
 		var roomWh = Math.max(0, (limit - currentSoc) * c.capacityWh());
-		var storedWh = Math.min(p * SLOT_DURATION_SECONDS / 3600.0 * c.chargeEfficiency(), roomWh);
+		var storedWh = Math.min(p * this.slotSeconds / 3600.0 * c.chargeEfficiency(), roomWh);
 		return new StateTransitionResult(storedWh / c.chargeEfficiency(), currentSoc + storedWh / c.capacityWh());
 	}
 }

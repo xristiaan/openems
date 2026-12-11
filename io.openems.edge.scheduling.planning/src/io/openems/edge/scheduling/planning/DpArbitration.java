@@ -171,7 +171,31 @@ public final class DpArbitration {
 	public static Result runDetailed(List<PlanableResource> resources, double[] buyPriceEurPerKwh,
 			double[] sellPriceEurPerKwh, double[] availableCapacityW, double[] availableExportCapacityW,
 			double[] baseLoadW, int maxRounds, double convergenceThresholdFraction) throws PlanningException {
-		var prices = new Prices(buyPriceEurPerKwh, sellPriceEurPerKwh);
+		return runDetailed(resources, buyPriceEurPerKwh, sellPriceEurPerKwh, availableCapacityW,
+				availableExportCapacityW, baseLoadW, maxRounds, convergenceThresholdFraction, TimeSlot.DURATION_HOURS);
+	}
+
+	/**
+	 * Like {@link #runDetailed(List, double[], double[], double[], double[],
+	 * double[], int, double)}, with slots of another length than a quarter.
+	 *
+	 * @param resources                    see {@link #run}
+	 * @param buyPriceEurPerKwh            see above
+	 * @param sellPriceEurPerKwh           see above
+	 * @param availableCapacityW           see {@link #run}
+	 * @param availableExportCapacityW     see {@link #run}
+	 * @param baseLoadW                    see above
+	 * @param maxRounds                    see {@link #run}
+	 * @param convergenceThresholdFraction see {@link #run}
+	 * @param slotHours                    the slot length, in hours
+	 * @return the {@link Result}
+	 * @throws PlanningException see {@link #run}
+	 */
+	public static Result runDetailed(List<PlanableResource> resources, double[] buyPriceEurPerKwh,
+			double[] sellPriceEurPerKwh, double[] availableCapacityW, double[] availableExportCapacityW,
+			double[] baseLoadW, int maxRounds, double convergenceThresholdFraction, double slotHours)
+			throws PlanningException {
+		var prices = new Prices(buyPriceEurPerKwh, sellPriceEurPerKwh, slotHours);
 		var slotCount = buyPriceEurPerKwh.length;
 		var forecasts = productionForecasts(resources, slotCount);
 		var site = new Site(baseLoadW, forecasts, curtailableProduction(resources, forecasts, slotCount),
@@ -262,7 +286,7 @@ public final class DpArbitration {
 	}
 
 	/** Buy and sell price per slot. */
-	private record Prices(double[] buyEurPerKwh, double[] sellEurPerKwh) {
+	private record Prices(double[] buyEurPerKwh, double[] sellEurPerKwh, double slotHours) {
 	}
 
 	/**
@@ -430,7 +454,7 @@ public final class DpArbitration {
 		var slots = new ArrayList<TimeSlot>(availablePowerW.length);
 		for (var i = 0; i < availablePowerW.length; i++) {
 			slots.add(new TimeSlot(prices.buyEurPerKwh()[i], prices.sellEurPerKwh()[i], restOfSiteW[i],
-					curtailableW[i], exportCapacityW[i], availablePowerW[i]));
+					curtailableW[i], exportCapacityW[i], availablePowerW[i], prices.slotHours()));
 		}
 		return slots;
 	}

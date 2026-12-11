@@ -25,15 +25,27 @@ public final class PvPhysics implements StateTransitionFunction<PvMode> {
 	public static final double SLOT_DURATION_SECONDS = 900;
 
 	private final PvPhysicsConfig config;
+	private final double slotSeconds;
 
 	/**
-	 * Creates the physics for one planning cycle.
+	 * Creates the physics for one planning cycle, with quarter-hour slots.
 	 *
 	 * @param config a snapshot of this planning cycle's parameters,
 	 *                   including the live-read forecast
 	 */
 	public PvPhysics(PvPhysicsConfig config) {
+		this(config, SLOT_DURATION_SECONDS);
+	}
+
+	/**
+	 * Creates the physics for one planning cycle.
+	 *
+	 * @param config      a snapshot of this planning cycle's parameters
+	 * @param slotSeconds the slot length, in seconds
+	 */
+	public PvPhysics(PvPhysicsConfig config, double slotSeconds) {
 		this.config = config;
+		this.slotSeconds = slotSeconds;
 	}
 
 	@Override
@@ -41,7 +53,7 @@ public final class PvPhysics implements StateTransitionFunction<PvMode> {
 			Double targetSetpointW) {
 		var limitW = this.limitW(mode, availablePowerW, targetSetpointW);
 		var producedW = Math.min(this.config.availableW(slot), limitW);
-		var slotHours = SLOT_DURATION_SECONDS / 3600.0;
+		var slotHours = this.slotSeconds / 3600.0;
 		return new StateTransitionResult(-producedW * slotHours, -producedW);
 	}
 
