@@ -62,7 +62,7 @@ Every setting has a default (the controllers' defaults); only `slots` is require
     "chargeEfficiency": 0.95, "dischargeEfficiency": 0.95,
     "degradationCostEurPerKwh": 0.03, "degradationCostBoostMultiplier": 2.0,
     "gridCharging": true, "gridDischarge": true,
-    "deviationCostEurPerKwh": 0.05, "endOfHorizonValueFactor": 1.0
+    "deviationCostEurPerKwhH": 0.20, "endOfHorizonValueFactor": 1.0
   },
   "pv": { "inverterRatedW": 4000, "pFracMin": 0.05, "pFracMax": 1.0, "curtailmentSupported": true },
   "ev": {

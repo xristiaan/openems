@@ -28,12 +28,13 @@ public final class BatteryPlanning {
 	 * The battery's planning parameters (everything but its current state).
 	 *
 	 * @param physics                 the physical parameters
-	 * @param deviationCostEurPerKwh  the cost of a kWh outside the NORMAL band
+	 * @param deviationCostEurPerKwhH the cost of a kWh outside the NORMAL band
+	 *                                    for an hour (scaled by the slot length)
 	 * @param endOfHorizonValueFactor the value of a stored kWh at the end of the
 	 *                                    plan, as a factor of the plan's average
 	 *                                    buy price; 0 makes it worthless
 	 */
-	public record Settings(BatteryPhysicsConfig physics, double deviationCostEurPerKwh,
+	public record Settings(BatteryPhysicsConfig physics, double deviationCostEurPerKwhH,
 			double endOfHorizonValueFactor) {
 	}
 
@@ -67,7 +68,7 @@ public final class BatteryPlanning {
 		// A uniform comfort band every slot: the battery has no schedule or
 		// deadline of its own.
 		var target = new SlotTarget(physicsConfig.socMinNormal(), physicsConfig.socMaxNormal(),
-				settings.deviationCostEurPerKwh());
+				settings.deviationCostEurPerKwhH() * TimeSlot.durationHours(slots));
 		var targets = Collections.nCopies(slots.size(), target);
 
 		var model = buildModel(slots, settings, setpointSoc);

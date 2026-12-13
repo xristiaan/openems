@@ -399,7 +399,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				num(b, "degradationCostEurPerKwh", 0.03), num(b, "degradationCostBoostMultiplier", 2.0), //
 				!b.has("gridCharging") || b.get("gridCharging").getAsBoolean(), //
 				!b.has("gridDischarge") || b.get("gridDischarge").getAsBoolean());
-		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwh", 0.05),
+		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwhH", 0.20),
 				num(b, "endOfHorizonValueFactor", 1.0));
 		return new Battery(settings, num(b, "initialSoc", 0.5));
 	}

@@ -113,7 +113,7 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 	}
 
 	private PlanSummary createPlanFromState(List<TimeSlot> slots) throws OpenemsNamedException {
-		var settings = new BatteryPlanning.Settings(this.physicsConfig(), this.config.deviationCostEurPerKwh(),
+		var settings = new BatteryPlanning.Settings(this.physicsConfig(), this.config.deviationCostEurPerKwhH(),
 				this.config.endOfHorizonValueFactor());
 		var currentSoc = this.ess.getSoc().getOrError() / 100.0;
 		var result = BatteryPlanning.plan(slots, settings, currentSoc, this.setpointSoc(), this.priorMode,

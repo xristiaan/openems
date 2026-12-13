@@ -75,8 +75,8 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Grid discharge", description = "Grid trading: the planner may use GRID_DISCHARGE, discharging to the bottom of the NORMAL band into the grid when prices make it worth it. Off where the contract or the grid operator doesn't allow feed-in from the battery, or it doesn't pay (feed-in costs).")
 	boolean gridDischarge() default true;
 
-	@AttributeDefinition(name = "Deviation cost", description = "comfort_cost: cost of 1 kWh of deviation from the target per slot, in Euro per kWh.")
-	double deviationCostEurPerKwh() default 0.05;
+	@AttributeDefinition(name = "Deviation cost", description = "Cost of 1 kWh outside the NORMAL band for one hour, in Euro per kWh per hour; scaled by the slot length (0.20 per hour = 0.05 per quarter).")
+	double deviationCostEurPerKwhH() default 0.20;
 
 	@AttributeDefinition(name = "Deadline missed cost", description = "Cost of 1 kWh of deviation from the target AT a deadline slot, in Euro per kWh. Not yet given a considered default upstream — review before relying on it.")
 	double deadlineMissedCostEurPerKwh() default 1.0;
