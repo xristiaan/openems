@@ -68,7 +68,8 @@ public final class Simulation {
 	 * @param evSoc               the car's SoC, or NaN without a car
 	 * @param refEvW              the references: the car's uncontrolled
 	 *                                charging power, in W
-	 * @param heatPumpW           the heat pump's power, in W
+	 * @param heatPumpW           the heat pump's power (with its backup
+	 *                                heaters), in W
 	 * @param heatW               the heat it (and a hybrid's boiler)
 	 *                                delivered, in W
 	 * @param gasEur              the boiler's gas cost
@@ -209,7 +210,8 @@ public final class Simulation {
 				refHeatPumpW = ref.electricW();
 				refGasEur = ref.gasEur();
 				refRoomC = ref.roomC();
-				this.heatPumpTotals = new HeatPumpTotals(heatPump.comfortKh(), refHeatPump.comfortKh());
+				this.heatPumpTotals = new HeatPumpTotals(heatPump.comfortKh(), refHeatPump.comfortKh(), heatPump.backupKwh(),
+						refHeatPump.backupKwh());
 			}
 			var batteryW = 0.0;
 			var degradation = 0.0;
@@ -265,8 +267,10 @@ public final class Simulation {
 	 *
 	 * @param comfortKh    EMS: degree hours below the targets
 	 * @param refComfortKh thermostat: degree hours below the targets
+	 * @param backupKwh    EMS: the backup heaters' electricity
+	 * @param refBackupKwh thermostat: the backup heaters' electricity
 	 */
-	public record HeatPumpTotals(double comfortKh, double refComfortKh) {
+	public record HeatPumpTotals(double comfortKh, double refComfortKh, double backupKwh, double refBackupKwh) {
 	}
 
 	/**

@@ -209,8 +209,21 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 *                       their schedule (a plain thermostat), as in the
 	 *                       references
 	 * @param zones      the zones it heats
+	 * @param backups    electric backup heaters (heating elements): they
+	 *                       deliver what the heat pump (and a hybrid's
+	 *                       boiler) can't
 	 */
-	public record HeatPump(HeatPumpConfig config, boolean controlled, List<HeatZone> zones) {
+	public record HeatPump(HeatPumpConfig config, boolean controlled, List<HeatZone> zones, List<Backup> backups) {
+	}
+
+	/**
+	 * An electric backup heater of the heat pump's zones.
+	 *
+	 * @param id         its id
+	 * @param heatW      the heat it can deliver, in W
+	 * @param efficiency heat per electricity (1 for a heating element)
+	 */
+	public record Backup(String id, double heatW, double efficiency) {
 	}
 
 	/**
@@ -354,7 +367,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 					Hybrid.Control.valueOf(enumName(y, "control", "capacity")), optional(y, "switchTemperatureC"));
 		}
 		var d = obj(h, "defrost");
-		var config = new HeatPumpConfig(Efficiency.parse(str(h, "copPoints", "7/35=4.0, 2/35=3.4, -7/35=2.6"), ""),
+		final var config = new HeatPumpConfig(Efficiency.parse(str(h, "copPoints", "7/35=4.0, 2/35=3.4, -7/35=2.6"), ""),
 				HeatingCurve.parse(str(h, "heatingCurve", "-10=45, 15=25")), num(h, "tapSupplyC", 55),
 				num(h, "boostOffsetK", 2), num(h, "maxHeatW", 6_000), num(h, "heatPerK", 0.02),
 				num(d, "factor", 0.9), num(d, "fromC", -5), num(d, "toC", 5), num(h, "startCostEur", 0.05), hybrid);
@@ -378,7 +391,16 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		if (zones.isEmpty()) {
 			throw new IllegalArgumentException("The heat pump has no zones");
 		}
-		return new HeatPump(config, !h.has("controlled") || h.get("controlled").getAsBoolean(), List.copyOf(zones));
+		var backups = new ArrayList<Backup>();
+		if (h.has("backups")) {
+			for (JsonElement el : h.getAsJsonArray("backups")) {
+				var b = el.getAsJsonObject();
+				backups.add(new Backup(str(b, "id", "backup" + backups.size()), num(b, "heatW", 0),
+						num(b, "efficiency", 1)));
+			}
+		}
+		return new HeatPump(config, !h.has("controlled") || h.get("controlled").getAsBoolean(), List.copyOf(zones),
+				List.copyOf(backups));
 	}
 
 	private static int minutes(String hhmm) {

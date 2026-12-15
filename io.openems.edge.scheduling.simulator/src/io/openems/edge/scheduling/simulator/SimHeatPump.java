@@ -46,6 +46,7 @@ final class SimHeatPump implements PlanableResource {
 	private ZonePlanning[] planning;
 	private ZonePlanning.Result[][] lastZonePlans;
 	private double comfortKh;
+	private double backupKwh;
 
 	SimHeatPump(Scenario.HeatPump heatPump, ZoneId zoneId, double slotHours, boolean dumb) {
 		this.heatPump = heatPump;
@@ -136,60 +137,95 @@ final class SimHeatPump implements PlanableResource {
 		var hybrid = config.hybrid();
 		var copNormal = config.cop(Circuit.SPACE_HEATING, outdoorC, false);
 		var gasOnly = config.gasOnly(outdoorC, buyEurPerKwh, copNormal);
-		var heatPumpLeftW = gasOnly ? 0 : config.maxHeatW(outdoorC);
-		var heatLeftW = heatPumpLeftW + (hybrid != null ? hybrid.boilerHeatW() : 0);
+		var heatPumpW = gasOnly ? 0 : config.maxHeatW(outdoorC);
+		var boilerW = hybrid != null ? hybrid.boilerHeatW() : 0;
+		var backupW = 0.0;
+		for (var b : this.heatPump.backups()) {
+			backupW += b.heatW();
+		}
+		var zones = this.heatPump.zones();
+		var n = zones.size();
+		var modes = new ComfortZoneMode[n];
+		var setpoints = new Double[n];
+		var physics = new ZonePhysics[n];
+		var needW = new double[n];
+		var needNormalW = 0.0;
+		var needBoostW = 0.0;
+		for (var z = 0; z < n; z++) {
+			var zone = zones.get(z);
+			if (this.dumb || this.lastZonePlans == null) {
+				modes[z] = ComfortZoneMode.ON;
+				setpoints[z] = zone.schedule().targetC(start, this.zoneId);
+			} else {
+				modes[z] = this.lastZonePlans[z][0].plan().slots().get(slot).mode();
+				setpoints[z] = this.planning[z].setpointFor(modes[z], slot);
+			}
+			physics[z] = new ZonePhysics(this.physics(zone, new double[] { outdoorC }));
+			// What the zone would take without a limit (its emitters still limit it).
+			needW[z] = physics[z].apply(this.roomC[z], modes[z], 0, Double.MAX_VALUE, setpoints[z]).energyUsedWh()
+					/ this.slotHours;
+			if (modes[z].isBoost()) {
+				needBoostW += needW[z];
+			} else {
+				needNormalW += needW[z];
+			}
+		}
+		// Not enough heat: every zone gets the same share of its need. Pre-heating (BOOST) only with
+		// the heat pump, never with the boiler or a backup heater.
+		var share = Math.min(1, (heatPumpW + boilerW + backupW) / Math.max(1e-9, needNormalW + needBoostW));
+		var boostShare = Math.min(share, heatPumpW / Math.max(1e-9, needBoostW));
 		var normalW = 0.0;
 		var boostW = 0.0;
-		var zones = this.heatPump.zones();
 		String mode = null;
-		for (var z = 0; z < zones.size(); z++) {
-			var zone = zones.get(z);
-			var target = zone.schedule().targetC(start, this.zoneId);
-			ComfortZoneMode zoneMode;
-			Double setpoint;
-			if (this.dumb || this.lastZonePlans == null) {
-				zoneMode = ComfortZoneMode.ON;
-				setpoint = target;
-			} else {
-				zoneMode = this.lastZonePlans[z][0].plan().slots().get(slot).mode();
-				setpoint = this.planning[z].setpointFor(zoneMode, slot);
-			}
-			var physics = new ZonePhysics(this.physics(zone, new double[] { outdoorC }));
-			// A hybrid pre-heats (BOOST) with the heat pump only.
-			var result = physics.apply(this.roomC[z], zoneMode, 0, zoneMode.isBoost() ? heatPumpLeftW : heatLeftW,
-					setpoint);
+		for (var z = 0; z < n; z++) {
+			var boost = modes[z].isBoost();
+			var allowedW = needW[z] * (boost ? boostShare : share);
+			var result = physics[z].apply(this.roomC[z], modes[z], 0, allowedW, setpoints[z]);
 			var heatW = result.energyUsedWh() / this.slotHours;
-			heatLeftW = Math.max(0, heatLeftW - heatW);
-			heatPumpLeftW = Math.max(0, heatPumpLeftW - heatW);
-			if (zoneMode.isBoost()) {
+			if (boost) {
 				boostW += heatW;
 			} else {
 				normalW += heatW;
 			}
 			this.roomC[z] = result.nextState();
-			this.priorMode[z] = zoneMode;
+			this.priorMode[z] = modes[z];
+			var target = zones.get(z).schedule().targetC(start, this.zoneId);
 			this.comfortKh += Math.max(0, target - this.roomC[z]) * this.slotHours;
 			if (z == 0) {
-				mode = zoneMode.name();
+				mode = modes[z].name();
 			}
 		}
+		// Who delivers it: the heat pump (BOOST first), then a hybrid's boiler, then the backup heaters.
 		var heatW = normalW + boostW;
-		double electricW;
-		double gasHeatW;
-		if (gasOnly) {
-			electricW = 0;
-			gasHeatW = heatW;
-		} else {
-			var fromHeatPumpW = Math.min(heatW, config.maxHeatW(outdoorC));
-			var share = heatW > 0 ? fromHeatPumpW / heatW : 0;
-			electricW = share * (normalW / copNormal + boostW / config.cop(Circuit.SPACE_HEATING, outdoorC, true));
-			gasHeatW = heatW - fromHeatPumpW;
+		var fromHeatPumpW = Math.min(heatW, heatPumpW);
+		var normalFromHeatPumpW = Math.max(0, fromHeatPumpW - boostW);
+		final var heatPumpElectricW = gasOnly ? 0
+				: boostW / config.cop(Circuit.SPACE_HEATING, outdoorC, true) + normalFromHeatPumpW / copNormal;
+		var leftW = heatW - fromHeatPumpW;
+		var gasHeatW = Math.min(leftW, boilerW);
+		leftW -= gasHeatW;
+		var backupElectricW = 0.0;
+		for (var b : this.heatPump.backups()) {
+			var w = Math.min(leftW, b.heatW());
+			backupElectricW += w / Math.max(0.01, b.efficiency());
+			leftW -= w;
 		}
-		this.priorHeatPumpMode = electricW <= 0 ? HeatPumpMode.BLOCKED
+		this.backupKwh += backupElectricW * this.slotHours / 1000;
+		var electricW = heatPumpElectricW + backupElectricW;
+		this.priorHeatPumpMode = heatPumpElectricW <= 0 ? HeatPumpMode.BLOCKED
 				: boostW > 0 ? HeatPumpMode.BOOST : HeatPumpMode.NORMAL;
 		var gasKwh = hybrid == null ? 0 : gasHeatW * this.slotHours / 1000 / hybrid.boilerEfficiency();
 		var gasEur = hybrid == null ? 0 : gasKwh * hybrid.gasEurPerKwh();
 		return new Executed(electricW, heatW, gasKwh, gasEur, this.roomC[0], mode);
+	}
+
+	/**
+	 * The backup heaters' electricity so far.
+	 *
+	 * @return kWh
+	 */
+	double backupKwh() {
+		return this.backupKwh;
 	}
 
 	/**
@@ -204,7 +240,7 @@ final class SimHeatPump implements PlanableResource {
 	/**
 	 * One executed slot.
 	 *
-	 * @param electricW the heat pump's power, in W
+	 * @param electricW the heat pump's and its backup heaters' power, in W
 	 * @param heatW     the heat delivered, in W
 	 * @param gasKwh    the boiler's gas, in kWh
 	 * @param gasEur    its cost

@@ -169,10 +169,12 @@ final class Report {
 		json.addProperty("electricKwh", round(electric));
 		json.addProperty("heatKwh", round(heat));
 		json.addProperty("gasEur", round(gas));
+		json.addProperty("backupKwh", round(totals.backupKwh()));
 		json.addProperty("comfortDeficitKh", round(totals.comfortKh()));
 		json.addProperty("minRoomC", round(minRoom));
 		json.addProperty("thermostatElectricKwh", round(refElectric));
 		json.addProperty("thermostatGasEur", round(refGas));
+		json.addProperty("thermostatBackupKwh", round(totals.refBackupKwh()));
 		json.addProperty("thermostatComfortDeficitKh", round(totals.refComfortKh()));
 		json.addProperty("thermostatMinRoomC", round(refMinRoom));
 		return json;
