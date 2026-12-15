@@ -118,7 +118,8 @@ public final class Simulation {
 		if (heatPump != null && sc.heatPump().controlled()) {
 			resources.add(heatPump);
 		}
-		if (battery != null) {
+		final var batteryPlanned = battery != null && !sc.battery().selfConsumption();
+		if (batteryPlanned) {
 			resources.add(battery);
 		}
 
@@ -218,7 +219,8 @@ public final class Simulation {
 			String batteryMode = null;
 			var soc = Double.NaN;
 			if (battery != null) {
-				var executed = battery.execute(now.loadW() - pvW + evW + heatPumpW, k);
+				var residualW = now.loadW() - pvW + evW + heatPumpW;
+				var executed = batteryPlanned ? battery.execute(residualW, k) : battery.step(BatteryMode.ON, residualW);
 				batteryW = executed.chargeW();
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();

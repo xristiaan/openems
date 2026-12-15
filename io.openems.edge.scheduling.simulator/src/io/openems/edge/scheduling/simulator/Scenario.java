@@ -158,9 +158,12 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * The battery.
 	 *
 	 * @param settings   its planning parameters
-	 * @param initialSoc the SoC at the start, as a fraction
+	 * @param initialSoc      the SoC at the start, as a fraction
+	 * @param selfConsumption the battery is not planned but runs for self-consumption
+	 *                        (charge from surplus, discharge into the demand), while the
+	 *                        EMS still plans the other resources (heat pump, car, PV)
 	 */
-	public record Battery(BatteryPlanning.Settings settings, double initialSoc) {
+	public record Battery(BatteryPlanning.Settings settings, double initialSoc, boolean selfConsumption) {
 	}
 
 	/**
@@ -427,7 +430,8 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				!b.has("gridDischarge") || b.get("gridDischarge").getAsBoolean());
 		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwhH", 0.20),
 				num(b, "endOfHorizonValueFactor", 1.0));
-		return new Battery(settings, num(b, "initialSoc", 0.5));
+		return new Battery(settings, num(b, "initialSoc", 0.5),
+				b.has("selfConsumption") && b.get("selfConsumption").getAsBoolean());
 	}
 
 	private static Ev ev(JsonObject e) {
