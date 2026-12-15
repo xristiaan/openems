@@ -4,11 +4,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.ToDoubleFunction;
 
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 /**
@@ -95,12 +97,14 @@ final class Report {
 			json.add("heatPump", heatPumpSummary(kwh, quarters, heatPump));
 		}
 
-		var ems = totals(kwh, quarters, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
-				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur);
-		var noBattery = totals(kwh, quarters, Simulation.Quarter::refNoBatteryGridW,
-				Simulation.Quarter::refNoBatteryCostEur, q -> 0, Simulation.Quarter::refGasEur);
-		var self = totals(kwh, quarters, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
-				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur);
+		final var zone = scenario.zone();
+		var ems = totals(kwh, quarters, zone, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
+				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur, Simulation.Quarter::pvW);
+		var noBattery = totals(kwh, quarters, zone, Simulation.Quarter::refNoBatteryGridW,
+				Simulation.Quarter::refNoBatteryCostEur, q -> 0, Simulation.Quarter::refGasEur,
+				Simulation.Quarter::pvAvailableW);
+		var self = totals(kwh, quarters, zone, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
+				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur, Simulation.Quarter::pvAvailableW);
 		json.add("ems", ems);
 		json.add("referenceNoBattery", noBattery);
 		if (scenario.battery() != null) {
@@ -115,10 +119,16 @@ final class Report {
 		return json;
 	}
 
-	private static JsonObject totals(double kwh, List<Simulation.Quarter> quarters,
+	private static JsonObject totals(double kwh, List<Simulation.Quarter> quarters, ZoneId zone,
 			ToDoubleFunction<Simulation.Quarter> grid,
 			ToDoubleFunction<Simulation.Quarter> cost,
-			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas) {
+			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas,
+			ToDoubleFunction<Simulation.Quarter> pv) {
+		// Per calendar month (local time): import, export, PV used and energy costs, for the report.
+		var monthImport = new double[12];
+		var monthExport = new double[12];
+		var monthPv = new double[12];
+		var monthEur = new double[12];
 		var gasEur = 0.0;
 		var imported = 0.0;
 		var exported = 0.0;
@@ -133,6 +143,20 @@ final class Report {
 			wearing += wear.applyAsDouble(q);
 			gasEur += gas.applyAsDouble(q);
 			peak = Math.max(peak, g);
+			var m = q.start().atZone(zone).getMonthValue() - 1;
+			monthImport[m] += Math.max(0, g) * kwh;
+			monthExport[m] += Math.max(0, -g) * kwh;
+			monthPv[m] += pv.applyAsDouble(q) * kwh;
+			monthEur[m] += cost.applyAsDouble(q) + gas.applyAsDouble(q);
+		}
+		var months = new JsonArray();
+		for (var m = 0; m < 12; m++) {
+			var month = new JsonObject();
+			month.addProperty("importKwh", round(monthImport[m]));
+			month.addProperty("exportKwh", round(monthExport[m]));
+			month.addProperty("pvKwh", round(monthPv[m]));
+			month.addProperty("eur", round(monthEur[m]));
+			months.add(month);
 		}
 		var json = new JsonObject();
 		json.addProperty("importKwh", round(imported));
@@ -144,6 +168,7 @@ final class Report {
 			json.addProperty("gasEur", round(gasEur));
 		}
 		json.addProperty("totalEur", round(energy + wearing + gasEur));
+		json.add("months", months);
 		return json;
 	}
 
