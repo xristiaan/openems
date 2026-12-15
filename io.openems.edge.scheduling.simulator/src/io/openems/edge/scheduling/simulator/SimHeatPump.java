@@ -139,11 +139,26 @@ final class SimHeatPump implements PlanableResource {
 		var gasOnly = config.gasOnly(outdoorC, buyEurPerKwh, copNormal);
 		var heatPumpW = gasOnly ? 0 : config.maxHeatW(outdoorC);
 		var boilerW = hybrid != null ? hybrid.boilerHeatW() : 0;
-		var backupW = 0.0;
-		for (var b : this.heatPump.backups()) {
-			backupW += b.heatW();
-		}
 		var zones = this.heatPump.zones();
+		// What the heat pump (and a hybrid's boiler) can't hold at this outdoor temperature: the
+		// zones' loss at their targets minus the gains. A backup heater that waits covers only that.
+		var steadyW = 0.0;
+		for (var zone : zones) {
+			steadyW += Math.max(0, zone.heatLossWPerK() * (zone.schedule().targetC(start, this.zoneId) - outdoorC)
+					- zone.gainsW());
+		}
+		var shortfallW = Math.max(0, steadyW - heatPumpW - boilerW);
+		var backups = this.heatPump.backups();
+		var backupAvailableW = new double[backups.size()];
+		var backupW = 0.0;
+		for (var i = 0; i < backups.size(); i++) {
+			var b = backups.get(i);
+			backupAvailableW[i] = b.recovery() ? b.heatW() : Math.min(b.heatW(), shortfallW);
+			if (!b.recovery()) {
+				shortfallW -= backupAvailableW[i];
+			}
+			backupW += backupAvailableW[i];
+		}
 		var n = zones.size();
 		var modes = new ComfortZoneMode[n];
 		var setpoints = new Double[n];
@@ -205,9 +220,9 @@ final class SimHeatPump implements PlanableResource {
 		var gasHeatW = Math.min(leftW, boilerW);
 		leftW -= gasHeatW;
 		var backupElectricW = 0.0;
-		for (var b : this.heatPump.backups()) {
-			var w = Math.min(leftW, b.heatW());
-			backupElectricW += w / Math.max(0.01, b.efficiency());
+		for (var i = 0; i < backups.size(); i++) {
+			var w = Math.min(leftW, backupAvailableW[i]);
+			backupElectricW += w / Math.max(0.01, backups.get(i).efficiency());
 			leftW -= w;
 		}
 		this.backupKwh += backupElectricW * this.slotHours / 1000;

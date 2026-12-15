@@ -222,8 +222,12 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param id         its id
 	 * @param heatW      the heat it can deliver, in W
 	 * @param efficiency heat per electricity (1 for a heating element)
+	 * @param recovery   also when the heat pump could hold the zones but is
+	 *                       catching up (after the night set-back); false:
+	 *                       only what the heat pump can't hold at this
+	 *                       outdoor temperature (a controller that waits)
 	 */
-	public record Backup(String id, double heatW, double efficiency) {
+	public record Backup(String id, double heatW, double efficiency, boolean recovery) {
 	}
 
 	/**
@@ -396,7 +400,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 			for (JsonElement el : h.getAsJsonArray("backups")) {
 				var b = el.getAsJsonObject();
 				backups.add(new Backup(str(b, "id", "backup" + backups.size()), num(b, "heatW", 0),
-						num(b, "efficiency", 1)));
+						num(b, "efficiency", 1), b.has("recovery") && b.get("recovery").getAsBoolean()));
 			}
 		}
 		return new HeatPump(config, !h.has("controlled") || h.get("controlled").getAsBoolean(), List.copyOf(zones),
