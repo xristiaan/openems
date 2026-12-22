@@ -45,6 +45,12 @@ public final class Main {
 		var simulation = new Simulation(scenario);
 		var quarters = simulation.run();
 		var summary = Report.summary(scenario, quarters, simulation.evTotals(), simulation.heatPumpTotals());
+		// The grid connection: charging cut back to keep to it, and what still went above it (the
+		// car and the heat pump are not cut back).
+		var limitW = scenario.grid().importCapacityW();
+		var above = quarters.stream().mapToDouble(q -> Math.max(0, q.gridW() - limitW)).sum() * scenario.slotHours() / 1000;
+		summary.addProperty("batteryGridLimitedKwh", Math.round(simulation.batteryLimitedKwh() * 100) / 100.0);
+		summary.addProperty("importAboveCapacityKwh", Math.round(above * 100) / 100.0);
 		summary.addProperty("runSeconds", Math.round((System.nanoTime() - started) / 1e7) / 100.0);
 
 		var dir = out != null ? out : input.toAbsolutePath().getParent();

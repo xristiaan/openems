@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.OptionalInt;
 
+import io.openems.edge.scheduling.algorithm.StateTransitionResult;
 import io.openems.edge.scheduling.algorithm.TimeSlot;
 import io.openems.edge.scheduling.planning.PlanSummary;
 import io.openems.edge.scheduling.planning.PlanableResource;
@@ -69,12 +70,19 @@ final class SimBattery implements PlanableResource {
 	 * Executes a slot of the last plan: grid trading as planned, otherwise
 	 * picking up the actual residual.
 	 *
-	 * @param residualW the site's grid power without the battery,
-	 *                      import-positive
-	 * @param slot      the slot's index in the last plan
+	 * <p>
+	 * Charging never takes the site's import above {@code importLimitW} (the
+	 * grid connection, as the real EMS must keep to it): the slot's charge
+	 * is cut back to the room left. The plan keeps to the limit on the
+	 * forecast load; the actual load can be higher.
+	 *
+	 * @param residualW    the site's grid power without the battery,
+	 *                         import-positive
+	 * @param slot         the slot's index in the last plan
+	 * @param importLimitW the most the site may import, in W
 	 * @return what happened
 	 */
-	Executed execute(double residualW, int slot) {
+	Executed execute(double residualW, int slot, double importLimitW) {
 		if (this.lastPlan == null) {
 			return this.step(BatteryMode.OFF, residualW);
 		}
@@ -83,11 +91,35 @@ final class SimBattery implements PlanableResource {
 		if (mode == BatteryMode.GRID_CHARGE || mode == BatteryMode.GRID_DISCHARGE) {
 			// Grid trading: the planned move, whatever the actual residual.
 			var result = this.physics.apply(this.soc, mode, 0, 0, planned.targetSetpoint());
-			this.soc = result.nextState();
-			this.priorMode = mode;
-			return new Executed(mode, result.energyUsedWh() / this.slotHours, result.deviceCostEur());
+			return this.take(mode, result, residualW, importLimitW);
 		}
-		return this.step(mode, residualW);
+		return this.take(mode, this.physics.apply(this.soc, mode, 0, -residualW, null), residualW, importLimitW);
+	}
+
+	// Takes a slot's result, its charge cut back to the room under the import
+	// limit. The battery moves at one power for part of the slot, so a share
+	// of the slot's power is that share of its energy, SoC change and wear.
+	private Executed take(BatteryMode mode, StateTransitionResult result, double residualW, double importLimitW) {
+		var chargeW = result.energyUsedWh() / this.slotHours;
+		var share = 1.0;
+		if (chargeW > 0 && residualW + chargeW > importLimitW) {
+			share = Math.max(0, importLimitW - residualW) / chargeW;
+			this.limitedKwh += chargeW * (1 - share) * this.slotHours / 1000;
+		}
+		this.soc += (result.nextState() - this.soc) * share;
+		this.priorMode = mode;
+		return new Executed(mode, chargeW * share, result.deviceCostEur() * share);
+	}
+
+	private double limitedKwh;
+
+	/**
+	 * The charging cut back by the grid connection over the run.
+	 *
+	 * @return the energy not charged, in kWh at the grid side
+	 */
+	double limitedKwh() {
+		return this.limitedKwh;
 	}
 
 	/**

@@ -220,7 +220,7 @@ public final class Simulation {
 			var soc = Double.NaN;
 			if (battery != null) {
 				var residualW = now.loadW() - pvW + evW + heatPumpW;
-				var executed = batteryPlanned ? battery.execute(residualW, k) : battery.step(BatteryMode.ON, residualW);
+				var executed = batteryPlanned ? battery.execute(residualW, k, sc.grid().importCapacityW()) : battery.step(BatteryMode.ON, residualW);
 				batteryW = executed.chargeW();
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();
@@ -254,6 +254,7 @@ public final class Simulation {
 					heatPumpW, heatW, gasEur, roomC, zoneMode, refHeatPumpW, refGasEur, refRoomC,
 					now.outdoorC() == null ? Double.NaN : now.outdoorC()));
 		}
+		this.batteryLimitedKwh = battery == null ? 0 : battery.limitedKwh();
 		if (ev != null) {
 			this.evTotals = new EvTotals(ev.chargedKwh(), ev.shortfallKwh(), refEv.chargedKwh(),
 					refEv.shortfallKwh());
@@ -262,6 +263,16 @@ public final class Simulation {
 	}
 
 	private EvTotals evTotals;
+	private double batteryLimitedKwh;
+
+	/**
+	 * The battery's charging cut back by the grid connection over the last run.
+	 *
+	 * @return kWh at the grid side
+	 */
+	public double batteryLimitedKwh() {
+		return this.batteryLimitedKwh;
+	}
 	private HeatPumpTotals heatPumpTotals;
 
 	/**
