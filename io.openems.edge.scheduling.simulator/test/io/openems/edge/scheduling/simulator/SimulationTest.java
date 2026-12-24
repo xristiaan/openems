@@ -154,6 +154,60 @@ class SimulationTest {
 				hp.toString());
 	}
 
+	/** The heat pump with a pool zone after the house (priority 1), sun on its water when ghi given. */
+	private static Scenario withPool(Double ghiWm2) {
+		var json = withHeatPump(scenario(false, "perfect"), true, null);
+		var pool = new JsonObject();
+		pool.addProperty("id", "pool");
+		pool.addProperty("heatLossWPerK", 400);
+		pool.addProperty("capacityKwhPerK", 56);
+		pool.addProperty("emitterW", 10000);
+		pool.addProperty("minC", 5);
+		pool.addProperty("maxC", 30);
+		pool.addProperty("initialC", 26);
+		pool.addProperty("solarAreaM2", 25);
+		pool.addProperty("priority", 1);
+		pool.addProperty("countsComfort", false);
+		var schedule = new JsonObject();
+		schedule.addProperty("dayC", 27);
+		schedule.addProperty("nightC", 27);
+		pool.add("schedule", schedule);
+		json.getAsJsonObject("heatPump").getAsJsonArray("zones").add(pool);
+		json.getAsJsonObject("heatPump").addProperty("maxHeatW", 20000);
+		for (var e : json.getAsJsonArray("slots")) {
+			e.getAsJsonObject().addProperty("outdoorC", 18.0);
+			if (ghiWm2 != null) {
+				e.getAsJsonObject().addProperty("ghiWm2", ghiWm2);
+			}
+		}
+		return Scenario.parse(json);
+	}
+
+	@Test
+	void theSunOnAPoolSavesHeatPumpElectricity() throws Exception {
+		var kwh = new double[2];
+		var i = 0;
+		for (var ghi : new Double[] { null, 400.0 }) {
+			var sc = withPool(ghi);
+			var simulation = new Simulation(sc);
+			var summary = Report.summary(sc, simulation.run(), null, simulation.heatPumpTotals());
+			kwh[i++] = summary.getAsJsonObject("heatPump").get("electricKwh").getAsDouble();
+		}
+		assertTrue(kwh[0] > 1, "the pool needs heat without sun: " + kwh[0]);
+		assertTrue(kwh[1] < 0.5 * kwh[0], "sun 400 W/m2 x 25 m2 covers most of the 400 W/K x 9 K loss: " + kwh[1] + " vs " + kwh[0]);
+	}
+
+	@Test
+	void aZoneWithASeasonHeatsOnlyInItsMonths() {
+		var summer = new Scenario.Schedule(27, 27, 0, 24 * 60, false, 5, 5, 9);
+		var winter = new Scenario.Schedule(20, 18, 7 * 60, 22 * 60, false, 12, 10, 3);
+		var zone = java.time.ZoneId.of("Europe/Amsterdam");
+		assertEquals(27, summer.targetC(Instant.parse("2027-07-01T12:00:00Z"), zone), 1e-9);
+		assertEquals(5, summer.targetC(Instant.parse("2027-01-15T12:00:00Z"), zone), 1e-9);
+		assertEquals(20, winter.targetC(Instant.parse("2027-01-15T12:00:00Z"), zone), 1e-9);
+		assertEquals(12, winter.targetC(Instant.parse("2027-07-01T12:00:00Z"), zone), 1e-9);
+	}
+
 	@Test
 	void aHybridBelowItsSwitchTemperatureHeatsWithGas() throws Exception {
 		var sc = Scenario.parse(withHeatPump(scenario(false, "perfect"), true, 5.0));

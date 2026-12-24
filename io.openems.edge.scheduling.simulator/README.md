@@ -98,7 +98,14 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   converts it. `loadW` must then be without the heat pump, and every slot needs `outdoorC`
   (`outdoorForecastC` is what the planner knows, else the actual). The references heat with a plain
   thermostat (the schedule); the summary's `heatPump` block gives electricity, gas and the comfort
-  deficit (degree hours below the schedule) of both. `season: "fixed"` heats only October-April.
+  deficit (degree hours below the schedule) of both. `season: "fixed"` heats only October-April;
+  a schedule's `fromMonth` / `toMonth` (1-12, may wrap the year) heats only in those months, else
+  at `offSeasonC` (a pool: May-September).
+- A zone with `solarAreaM2` gets that many m² times the slot's `ghiWm2` (global irradiance) as
+  gains: a pool's water surface times its absorptance. It enters as the sol-air temperature
+  (outdoor + sun / H); the COP stays on the real outdoor temperature. `priority` (0 first): who
+  gets heat first when the heat pump can't heat everything (a pool after the house).
+  `countsComfort: false` keeps a zone out of the comfort deficit.
 - `replan`: `every-slot` plans every quarter, like the DP Controller on the Pi. `daily` is an
   advice mode, much faster: it plans once a day at `replanHourLocal` (when the day-ahead prices
   are known) up to the end of the known prices, then executes that plan slot by slot, planning

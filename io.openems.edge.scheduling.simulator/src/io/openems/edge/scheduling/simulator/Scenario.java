@@ -249,10 +249,43 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param cost               the deviation cost
 	 * @param endOfHorizonFactor what stored heat at the end is worth
 	 * @param schedule           the target temperatures
+	 * @param solarAreaM2        the sun on the zone: gains of this many m² times
+	 *                               the slot's global irradiance (a pool's water
+	 *                               surface times its absorptance), 0 for none
+	 * @param priority           who gets heat first when there is not enough: 0
+	 *                               first (the house), higher later (a pool)
+	 * @param countsComfort      whether its degree hours below target count in
+	 *                               the comfort figure (not for a pool)
 	 */
 	public record HeatZone(String id, double heatLossWPerK, double capacityKwhPerK, double gainsW, double emitterW,
 			double minC, double maxC, double initialC, double boostOffsetK, ZonePlanning.DeviationCost cost,
-			double endOfHorizonFactor, Schedule schedule) {
+			double endOfHorizonFactor, Schedule schedule, double solarAreaM2, int priority, boolean countsComfort) {
+
+		/**
+		 * The gains at an irradiance.
+		 *
+		 * @param ghiWm2 the global irradiance, in W/m², NaN for none
+		 * @return the gains, in W
+		 */
+		public double gainsW(double ghiWm2) {
+			return this.gainsW + (Double.isNaN(ghiWm2) ? 0 : this.solarAreaM2 * ghiWm2);
+		}
+
+		/**
+		 * The outdoor temperature at which the zone's constant-gain physics loses
+		 * what it really loses with the sun on it: the sol-air temperature
+		 * {@code outdoor + sun / H}.
+		 *
+		 * @param outdoorC the outdoor temperature, in °C
+		 * @param ghiWm2   the global irradiance, in W/m², NaN for none
+		 * @return the effective outdoor temperature, in °C
+		 */
+		public double solAirC(double outdoorC, double ghiWm2) {
+			if (this.solarAreaM2 <= 0 || Double.isNaN(ghiWm2) || this.heatLossWPerK <= 0) {
+				return outdoorC;
+			}
+			return outdoorC + this.solarAreaM2 * ghiWm2 / this.heatLossWPerK;
+		}
 	}
 
 	/**
@@ -265,9 +298,28 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param fixedSeason    no heating from May to September (as in the
 	 *                           Rekenmodule)
 	 * @param offSeasonC     the target outside the heating season, in °C
+	 * @param fromMonth      with toMonth: heated only from this month (1-12)
+	 *                           to toMonth, inclusive (a pool's season, May to
+	 *                           September; may wrap the year), 0 for all year
+	 * @param toMonth        the season's last month
 	 */
 	public record Schedule(double dayC, double nightC, int dayFromMinutes, int dayToMinutes, boolean fixedSeason,
-			double offSeasonC) {
+			double offSeasonC, int fromMonth, int toMonth) {
+
+		/**
+		 * Whether a month is in the season of {@code fromMonth} to
+		 * {@code toMonth}.
+		 *
+		 * @param month the month, 1-12
+		 * @return true in the season (always without one)
+		 */
+		boolean inSeason(int month) {
+			if (this.fromMonth < 1 || this.toMonth < 1) {
+				return true;
+			}
+			return this.fromMonth <= this.toMonth ? month >= this.fromMonth && month <= this.toMonth
+					: month >= this.fromMonth || month <= this.toMonth;
+		}
 
 		/**
 		 * The target at a moment.
@@ -279,7 +331,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		public double targetC(Instant at, ZoneId zone) {
 			var local = at.atZone(zone);
 			var month = local.getMonthValue();
-			if (this.fixedSeason && month >= 5 && month <= 9) {
+			if (this.fixedSeason && month >= 5 && month <= 9 || !this.inSeason(month)) {
 				return this.offSeasonC;
 			}
 			var minutes = local.getHour() * 60 + local.getMinute();
@@ -299,9 +351,12 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param outdoorC      the outdoor temperature, in °C, or null
 	 * @param outdoorForecastC the outdoor temperature forecast made the day
 	 *                          before, in °C, or null (then the actual)
+	 * @param ghiWm2        the global horizontal irradiance, in W/m², or null
+	 *                          (the sun on a zone with a solar area, perfect
+	 *                          forecast)
 	 */
 	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW,
-			Double outdoorC, Double outdoorForecastC) {
+			Double outdoorC, Double outdoorForecastC, Double ghiWm2) {
 	}
 
 	/**
@@ -352,7 +407,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 					: null;
 			slots.add(new Slot(Instant.parse(str(s, "start", null)), num(s, "loadW", 0), num(s, "pvW", 0),
 					num(s, "spotEurPerKwh", Double.NaN), forecast, optional(s, "outdoorC"),
-					optional(s, "outdoorForecastC")));
+					optional(s, "outdoorForecastC"), optional(s, "ghiWm2")));
 		}
 		checkSlots(slots);
 		if (heatPump != null && slots.stream().anyMatch(s -> s.outdoorC() == null)) {
@@ -385,14 +440,16 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				var s = obj(z, "schedule");
 				var schedule = new Schedule(num(s, "dayC", 20), num(s, "nightC", 18),
 						minutes(str(s, "dayFrom", "07:00")), minutes(str(s, "dayTo", "22:00")),
-						"fixed".equals(str(s, "season", "all-year")), num(s, "offSeasonC", 12));
+						"fixed".equals(str(s, "season", "all-year")), num(s, "offSeasonC", 12),
+						(int) num(s, "fromMonth", 0), (int) num(s, "toMonth", 0));
 				var c = obj(z, "deviationCost");
 				var cost = new ZonePlanning.DeviationCost(num(c, "aBelow", 0.50), num(c, "bBelow", 0.50),
 						num(c, "aAbove", 0.05), num(c, "bAbove", 0.05));
 				zones.add(new HeatZone(str(z, "id", "zone" + zones.size()), num(z, "heatLossWPerK", 150),
 						num(z, "capacityKwhPerK", 6), num(z, "gainsW", 0), num(z, "emitterW", 10_000),
 						num(z, "minC", 12), num(z, "maxC", 24), num(z, "initialC", 19), num(z, "boostOffsetK", 1.5), cost,
-						num(z, "endOfHorizonFactor", 0.5), schedule));
+						num(z, "endOfHorizonFactor", 0.5), schedule, num(z, "solarAreaM2", 0),
+						(int) num(z, "priority", 0), !z.has("countsComfort") || z.get("countsComfort").getAsBoolean()));
 			}
 		}
 		if (zones.isEmpty()) {

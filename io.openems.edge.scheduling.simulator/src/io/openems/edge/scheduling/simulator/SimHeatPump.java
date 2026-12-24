@@ -42,6 +42,7 @@ final class SimHeatPump implements PlanableResource {
 	private final ComfortZoneMode[] priorMode;
 	private HeatPumpMode priorHeatPumpMode = HeatPumpMode.NORMAL;
 	private double[] outdoorForecastC = { 10 };
+	private double[] ghiForecast = { Double.NaN };
 	private List<Instant> starts = List.of();
 	private ZonePlanning[] planning;
 	private ZonePlanning.Result[][] lastZonePlans;
@@ -72,16 +73,27 @@ final class SimHeatPump implements PlanableResource {
 	 * slots' start times (for the schedules).
 	 *
 	 * @param outdoorC the forecast, one per slot
+	 * @param ghiWm2   the global irradiance, one per slot (NaN for none)
 	 * @param starts   the slots' starts
 	 */
-	void setForecast(double[] outdoorC, List<Instant> starts) {
+	void setForecast(double[] outdoorC, double[] ghiWm2, List<Instant> starts) {
 		this.outdoorForecastC = outdoorC.clone();
+		this.ghiForecast = ghiWm2.clone();
 		this.starts = List.copyOf(starts);
 	}
 
-	private ZonePhysicsConfig physics(Scenario.HeatZone zone, double[] outdoorC) {
+	/**
+	 * A zone's physics. With a solar area its sun enters as the sol-air
+	 * temperature (outdoor + sun / H), so the zone model keeps constant gains;
+	 * the heat pump's COP stays on the real outdoor temperature.
+	 */
+	private ZonePhysicsConfig physics(Scenario.HeatZone zone, double[] outdoorC, double[] ghiWm2) {
+		var effective = new double[outdoorC.length];
+		for (var i = 0; i < outdoorC.length; i++) {
+			effective[i] = zone.solAirC(outdoorC[i], i < ghiWm2.length ? ghiWm2[i] : Double.NaN);
+		}
 		return new ZonePhysicsConfig(true, zone.capacityKwhPerK(), zone.heatLossWPerK(), zone.emitterW(),
-				zone.emitterW(), zone.minC(), zone.maxC(), Efficiency.parse("", ""), outdoorC, zone.gainsW(), 1,
+				zone.emitterW(), zone.minC(), zone.maxC(), Efficiency.parse("", ""), effective, zone.gainsW(), 1,
 				this.slotHours);
 	}
 
@@ -100,7 +112,7 @@ final class SimHeatPump implements PlanableResource {
 				schedule[i] = zone.schedule().targetC(this.starts.get(Math.min(i, this.starts.size() - 1)),
 						this.zoneId);
 			}
-			var physics = this.physics(zone, this.outdoorForecastC);
+			var physics = this.physics(zone, this.outdoorForecastC, this.ghiForecast);
 			var template = new ZonePlanning(physics, new ZoneModeSwitchingMatrix(DeviceType.MODULATING, 0, 1, 1),
 					zone.boostOffsetK(), zone.cost(), zone.endOfHorizonFactor(), null, schedule);
 			var child = new ZoneHeatConsumer(zone.id(), physics, template, this.roomC[z], this.priorMode[z],
@@ -129,10 +141,11 @@ final class SimHeatPump implements PlanableResource {
 	 * @param slot     the slot's index in the last plan
 	 * @param start    the slot's start
 	 * @param outdoorC the actual outdoor temperature, in °C
+	 * @param ghiWm2   the actual global irradiance, in W/m², NaN for none
 	 * @param buyEurPerKwh the actual electricity price
 	 * @return what happened
 	 */
-	Executed execute(int slot, Instant start, double outdoorC, double buyEurPerKwh) {
+	Executed execute(int slot, Instant start, double outdoorC, double ghiWm2, double buyEurPerKwh) {
 		var config = this.heatPump.config();
 		var hybrid = config.hybrid();
 		var copNormal = config.cop(Circuit.SPACE_HEATING, outdoorC, false);
@@ -145,7 +158,7 @@ final class SimHeatPump implements PlanableResource {
 		var steadyW = 0.0;
 		for (var zone : zones) {
 			steadyW += Math.max(0, zone.heatLossWPerK() * (zone.schedule().targetC(start, this.zoneId) - outdoorC)
-					- zone.gainsW());
+					- zone.gainsW(ghiWm2));
 		}
 		var shortfallW = Math.max(0, steadyW - heatPumpW - boilerW);
 		var backups = this.heatPump.backups();
@@ -164,8 +177,6 @@ final class SimHeatPump implements PlanableResource {
 		var setpoints = new Double[n];
 		var physics = new ZonePhysics[n];
 		var needW = new double[n];
-		var needNormalW = 0.0;
-		var needBoostW = 0.0;
 		for (var z = 0; z < n; z++) {
 			var zone = zones.get(z);
 			if (this.dumb || this.lastZonePlans == null) {
@@ -175,26 +186,46 @@ final class SimHeatPump implements PlanableResource {
 				modes[z] = this.lastZonePlans[z][0].plan().slots().get(slot).mode();
 				setpoints[z] = this.planning[z].setpointFor(modes[z], slot);
 			}
-			physics[z] = new ZonePhysics(this.physics(zone, new double[] { outdoorC }));
+			physics[z] = new ZonePhysics(this.physics(zone, new double[] { outdoorC }, new double[] { ghiWm2 }));
 			// What the zone would take without a limit (its emitters still limit it).
 			needW[z] = physics[z].apply(this.roomC[z], modes[z], 0, Double.MAX_VALUE, setpoints[z]).energyUsedWh()
 					/ this.slotHours;
-			if (modes[z].isBoost()) {
-				needBoostW += needW[z];
-			} else {
-				needNormalW += needW[z];
-			}
 		}
-		// Not enough heat: every zone gets the same share of its need. Pre-heating (BOOST) only with
-		// the heat pump, never with the boiler or a backup heater.
-		var share = Math.min(1, (heatPumpW + boilerW + backupW) / Math.max(1e-9, needNormalW + needBoostW));
-		var boostShare = Math.min(share, heatPumpW / Math.max(1e-9, needBoostW));
+		// Not enough heat: by priority (the house before a pool), within a priority every zone the
+		// same share of its need. Pre-heating (BOOST) only with the heat pump, never with the boiler
+		// or a backup heater.
+		var allowed = new double[n];
+		var leftTotalW = heatPumpW + boilerW + backupW;
+		var leftHeatPumpW = heatPumpW;
+		var priorities = zones.stream().mapToInt(Scenario.HeatZone::priority).distinct().sorted().toArray();
+		for (var p : priorities) {
+			var normal = 0.0;
+			var boosting = 0.0;
+			for (var z = 0; z < n; z++) {
+				if (zones.get(z).priority() == p) {
+					if (modes[z].isBoost()) {
+						boosting += needW[z];
+					} else {
+						normal += needW[z];
+					}
+				}
+			}
+			var share = Math.min(1, leftTotalW / Math.max(1e-9, normal + boosting));
+			var boostShare = Math.min(share, leftHeatPumpW / Math.max(1e-9, boosting));
+			for (var z = 0; z < n; z++) {
+				if (zones.get(z).priority() == p) {
+					allowed[z] = needW[z] * (modes[z].isBoost() ? boostShare : share);
+				}
+			}
+			leftTotalW = Math.max(0, leftTotalW - normal * share - boosting * boostShare);
+			leftHeatPumpW = Math.max(0, leftHeatPumpW - boosting * boostShare);
+		}
 		var normalW = 0.0;
 		var boostW = 0.0;
 		String mode = null;
 		for (var z = 0; z < n; z++) {
 			var boost = modes[z].isBoost();
-			var allowedW = needW[z] * (boost ? boostShare : share);
+			var allowedW = allowed[z];
 			var result = physics[z].apply(this.roomC[z], modes[z], 0, allowedW, setpoints[z]);
 			var heatW = result.energyUsedWh() / this.slotHours;
 			if (boost) {
@@ -205,7 +236,9 @@ final class SimHeatPump implements PlanableResource {
 			this.roomC[z] = result.nextState();
 			this.priorMode[z] = modes[z];
 			var target = zones.get(z).schedule().targetC(start, this.zoneId);
-			this.comfortKh += Math.max(0, target - this.roomC[z]) * this.slotHours;
+			if (zones.get(z).countsComfort()) {
+				this.comfortKh += Math.max(0, target - this.roomC[z]) * this.slotHours;
+			}
 			if (z == 0) {
 				mode = modes[z].name();
 			}

@@ -157,7 +157,7 @@ public final class Simulation {
 					pv.setForecast(this.pvForecast(t, horizon));
 				}
 				if (heatPump != null) {
-					heatPump.setForecast(this.outdoorForecast(t, horizon),
+					heatPump.setForecast(this.outdoorForecast(t, horizon), this.ghi(t, horizon),
 							slots.subList(t, t + horizon).stream().map(Scenario.Slot::start).toList());
 				}
 				if (!resources.isEmpty()) {
@@ -201,13 +201,14 @@ public final class Simulation {
 			var refGasEur = 0.0;
 			var refRoomC = Double.NaN;
 			if (heatPump != null) {
-				var executed = heatPump.execute(k, now.start(), now.outdoorC(), actualBuy);
+				var ghiWm2 = now.ghiWm2() == null ? Double.NaN : now.ghiWm2();
+				var executed = heatPump.execute(k, now.start(), now.outdoorC(), ghiWm2, actualBuy);
 				heatPumpW = executed.electricW();
 				heatW = executed.heatW();
 				gasEur = executed.gasEur();
 				roomC = executed.roomC();
 				zoneMode = executed.zoneMode();
-				var ref = refHeatPump.execute(k, now.start(), now.outdoorC(), actualBuy);
+				var ref = refHeatPump.execute(k, now.start(), now.outdoorC(), ghiWm2, actualBuy);
 				refHeatPumpW = ref.electricW();
 				refGasEur = ref.gasEur();
 				refRoomC = ref.roomC();
@@ -438,6 +439,23 @@ public final class Simulation {
 		}
 		var seconds = java.time.Duration.between(slots.get(0).start(), slots.get(1).start()).getSeconds();
 		return (int) Math.round(86_400.0 / seconds);
+	}
+
+	/**
+	 * The global irradiance at quarter {@code t} (the sun on a zone, perfect
+	 * forecast), NaN where the slot has none.
+	 *
+	 * @param t       the current quarter's index
+	 * @param horizon the number of quarters planned
+	 * @return one value per quarter of the horizon
+	 */
+		double[] ghi(int t, int horizon) {
+		var out = new double[horizon];
+		for (var h = 0; h < horizon; h++) {
+			var g = this.scenario.slots().get(t + h).ghiWm2();
+			out[h] = g == null ? Double.NaN : g;
+		}
+		return out;
 	}
 
 	/**
