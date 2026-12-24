@@ -23,9 +23,10 @@ package io.openems.edge.scheduling.planning.battery;
  * @param dischargeEfficiency        round-trip discharge efficiency (0-1)
  * @param degradationCostEurPerKwh   c_deg: degradation cost per kWh of
  *                                       throughput
- * @param degradationCostBoostMultiplier c_deg_boost: multiplier applied
- *                                       when the operating C-rate is at or
- *                                       above the boost threshold (0.5C)
+ * @param degradationCostBoostMultiplier c_deg_boost: the wear multiplier
+ *                                       at 1C; from 0.5C it rises linearly
+ *                                       from 1 to this value at 1C
+ *                                       (BatteryPhysics.wearFactor)
  * @param gridCharging               whether GRID_CHARGE may charge from
  *                                       the grid, independent of the
  *                                       residual (grid trading)

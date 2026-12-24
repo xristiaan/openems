@@ -66,7 +66,7 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Degradation cost", description = "c_deg: cost of battery degradation from cycling, in Euro per kWh moved, charged in both directions (a round trip costs twice this).")
 	double degradationCostEurPerKwh() default 0.03;
 
-	@AttributeDefinition(name = "Degradation cost, boost multiplier", description = "c_deg_boost: multiplier applied to the degradation cost when the operating C-rate is at or above 0.5C.")
+	@AttributeDefinition(name = "Degradation cost, boost multiplier", description = "c_deg_boost: the degradation cost multiplier at 1C; from 0.5C the multiplier rises linearly from 1 to this value at 1C.")
 	double degradationCostBoostMultiplier() default 2.0;
 
 	@AttributeDefinition(name = "Grid charging", description = "Grid trading: the planner may use GRID_CHARGE, charging from the grid to the top of the NORMAL band when prices make it worth it, independent of the site's surplus.")

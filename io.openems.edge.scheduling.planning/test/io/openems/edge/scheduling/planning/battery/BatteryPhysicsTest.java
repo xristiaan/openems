@@ -139,6 +139,16 @@ class BatteryPhysicsTest {
 	}
 
 	@Test
+	void theWearFactorRisesGraduallyFromHalfC() {
+		assertEquals(1.0, BatteryPhysics.wearFactor(0.25, 2.0), 1e-9);
+		assertEquals(1.0, BatteryPhysics.wearFactor(0.5, 2.0), 1e-9);
+		assertEquals(1.14, BatteryPhysics.wearFactor(0.57, 2.0), 1e-9);
+		assertEquals(1.5, BatteryPhysics.wearFactor(0.75, 2.0), 1e-9);
+		assertEquals(2.0, BatteryPhysics.wearFactor(1.0, 2.0), 1e-9);
+		assertEquals(1.0, BatteryPhysics.wearFactor(0.9, 1.0), 1e-9);
+	}
+
+	@Test
 	void onlyAboveHalfCTheDegradationCostDoubles() {
 		// Discharging the same SoC move: ON at 0.25C, BOOST at 0.5C (the
 		// threshold itself, still normal wear), FORCED_BOOST at 1.0C (above

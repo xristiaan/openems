@@ -19,6 +19,24 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 	public static final double SLOT_DURATION_SECONDS = 900;
 	private static final double BOOST_C_RATE_THRESHOLD = 0.5;
 
+	/**
+	 * The wear multiplier at an operating C-rate (decided 2026-12-24): 1 up to
+	 * 0.5C, then rising linearly to {@code boostMultiplier} at 1C, and on at the
+	 * same slope above it. Gradual, not a step at 0.5C: a step made battery
+	 * sizes just below and above 0.5C of the inverter behave very differently
+	 * (10 kW on 17.5 vs 20 kWh).
+	 *
+	 * @param cRate           the operating C-rate (power / capacity)
+	 * @param boostMultiplier the multiplier at 1C
+	 * @return the factor on the degradation cost, at least 1
+	 */
+	static double wearFactor(double cRate, double boostMultiplier) {
+		if (!(cRate > BOOST_C_RATE_THRESHOLD)) {
+			return 1;
+		}
+		return 1 + (boostMultiplier - 1) * (cRate - BOOST_C_RATE_THRESHOLD) / (1 - BOOST_C_RATE_THRESHOLD);
+	}
+
 	private final BatteryPhysicsConfig config;
 	private final double slotSeconds;
 
@@ -124,7 +142,7 @@ public final class BatteryPhysics implements StateTransitionFunction<BatteryMode
 		var newSoc = (eCurrentWh + eChangeWh) / capacityWh;
 
 		var degradationRate = this.config.degradationCostEurPerKwh()
-				* (cRate <= BOOST_C_RATE_THRESHOLD ? 1 : this.config.degradationCostBoostMultiplier());
+				* wearFactor(pW / capacityWh, this.config.degradationCostBoostMultiplier());
 		var deviceCostEur = Math.abs(eChangeWh) / 1000.0 * degradationRate;
 
 		return new StateTransitionResult(eConsumedWh, newSoc, deviceCostEur);
