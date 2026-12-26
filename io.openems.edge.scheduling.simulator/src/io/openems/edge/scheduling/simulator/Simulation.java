@@ -162,7 +162,7 @@ public final class Simulation {
 				}
 				if (heatPump != null) {
 					heatPump.setForecast(this.outdoorForecast(t, horizon), this.ghi(t, horizon),
-							slots.subList(t, t + horizon).stream().map(Scenario.Slot::start).toList());
+							this.zoneHeat(t, horizon), slots.subList(t, t + horizon).stream().map(Scenario.Slot::start).toList());
 				}
 				if (!resources.isEmpty()) {
 					result = DpArbitration.runDetailed(resources, buy, sell, importW, exportW, baseLoadW,
@@ -206,13 +206,14 @@ public final class Simulation {
 			var refRoomC = Double.NaN;
 			if (heatPump != null) {
 				var ghiWm2 = now.ghiWm2() == null ? Double.NaN : now.ghiWm2();
-				var executed = heatPump.execute(k, now.start(), now.outdoorC(), ghiWm2, actualBuy);
+				var zoneHeatW = this.zoneHeatNow(now);
+				var executed = heatPump.execute(k, now.start(), now.outdoorC(), ghiWm2, zoneHeatW, actualBuy);
 				heatPumpW = executed.electricW();
 				heatW = executed.heatW();
 				gasEur = executed.gasEur();
 				roomC = executed.roomC();
 				zoneMode = executed.zoneMode();
-				var ref = refHeatPump.execute(k, now.start(), now.outdoorC(), ghiWm2, actualBuy);
+				var ref = refHeatPump.execute(k, now.start(), now.outdoorC(), ghiWm2, zoneHeatW, actualBuy);
 				refHeatPumpW = ref.electricW();
 				refGasEur = ref.gasEur();
 				refRoomC = ref.roomC();
@@ -443,6 +444,45 @@ public final class Simulation {
 		}
 		var seconds = java.time.Duration.between(slots.get(0).start(), slots.get(1).start()).getSeconds();
 		return (int) Math.round(86_400.0 / seconds);
+	}
+
+	/**
+	 * The free heat per heat zone (solar collectors) at quarter {@code t}, perfect
+	 * forecast.
+	 *
+	 * @param t       the current quarter's index
+	 * @param horizon the number of quarters planned
+	 * @return per zone one value per quarter, or null when no slot has any
+	 */
+	double[][] zoneHeat(int t, int horizon) {
+		var zones = this.scenario.heatPump().zones();
+		var slots = this.scenario.slots();
+		double[][] out = null;
+		for (var h = 0; h < horizon; h++) {
+			var s = slots.get(t + h);
+			if (s.zoneHeatW() == null) {
+				continue;
+			}
+			if (out == null) {
+				out = new double[zones.size()][horizon];
+			}
+			for (var z = 0; z < zones.size(); z++) {
+				out[z][h] = s.zoneHeatW(zones.get(z).id());
+			}
+		}
+		return out;
+	}
+
+	private double[] zoneHeatNow(Scenario.Slot s) {
+		if (s.zoneHeatW() == null) {
+			return null;
+		}
+		var zones = this.scenario.heatPump().zones();
+		var out = new double[zones.size()];
+		for (var z = 0; z < zones.size(); z++) {
+			out[z] = s.zoneHeatW(zones.get(z).id());
+		}
+		return out;
 	}
 
 	/**

@@ -4,7 +4,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -286,6 +288,20 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 			}
 			return outdoorC + this.solarAreaM2 * ghiWm2 / this.heatLossWPerK;
 		}
+
+		/**
+		 * The effective outdoor temperature with free heat on top of the sun:
+		 * {@code solAirC + heat / H}, so the zone's constant-gain physics takes it.
+		 *
+		 * @param outdoorC the outdoor temperature, in °C
+		 * @param ghiWm2   the global irradiance, in W/m², NaN for none
+		 * @param heatW    the free heat into the zone (Slot.zoneHeatW), in W
+		 * @return the effective outdoor temperature, in °C
+		 */
+		public double effectiveOutdoorC(double outdoorC, double ghiWm2, double heatW) {
+			var c = this.solAirC(outdoorC, ghiWm2);
+			return heatW > 0 && this.heatLossWPerK > 0 ? c + heatW / this.heatLossWPerK : c;
+		}
 	}
 
 	/**
@@ -357,9 +373,22 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param loadPeakW     the highest consumption within the slot, in W, or
 	 *                          null (then loadW): a short peak (a sauna heating
 	 *                          up for half an hour) that the slot's average hides
+	 * @param zoneHeatW     free heat into a heat zone, in W, by the zone's id, or
+	 *                          null: solar collectors' heat through a buffer (into
+	 *                          a pool's water, the house), perfect forecast
 	 */
 	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW,
-			Double outdoorC, Double outdoorForecastC, Double ghiWm2, Double loadPeakW) {
+			Double outdoorC, Double outdoorForecastC, Double ghiWm2, Double loadPeakW, Map<String, Double> zoneHeatW) {
+
+		/**
+		 * The free heat into a zone.
+		 *
+		 * @param zoneId the zone's id
+		 * @return the heat, in W, 0 for none
+		 */
+		public double zoneHeatW(String zoneId) {
+			return this.zoneHeatW == null ? 0 : this.zoneHeatW.getOrDefault(zoneId, 0.0);
+		}
 
 		/**
 		 * What the consumption rises above its average within the slot.
@@ -419,13 +448,25 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 					: null;
 			slots.add(new Slot(Instant.parse(str(s, "start", null)), num(s, "loadW", 0), num(s, "pvW", 0),
 					num(s, "spotEurPerKwh", Double.NaN), forecast, optional(s, "outdoorC"),
-					optional(s, "outdoorForecastC"), optional(s, "ghiWm2"), optional(s, "loadPeakW")));
+					optional(s, "outdoorForecastC"), optional(s, "ghiWm2"), optional(s, "loadPeakW"),
+					zoneHeat(s)));
 		}
 		checkSlots(slots);
 		if (heatPump != null && slots.stream().anyMatch(s -> s.outdoorC() == null)) {
 			throw new IllegalArgumentException("A heat pump needs outdoorC in every slot");
 		}
 		return new Scenario(name, zone, grid, tariff, planning, battery, pv, ev, heatPump, List.copyOf(slots));
+	}
+
+	private static Map<String, Double> zoneHeat(JsonObject s) {
+		if (!s.has("zoneHeatW") || s.get("zoneHeatW").isJsonNull()) {
+			return null;
+		}
+		var map = new HashMap<String, Double>();
+		for (var e : s.getAsJsonObject("zoneHeatW").entrySet()) {
+			map.put(e.getKey(), e.getValue().getAsDouble());
+		}
+		return map;
 	}
 
 	private static Double optional(JsonObject json, String key) {

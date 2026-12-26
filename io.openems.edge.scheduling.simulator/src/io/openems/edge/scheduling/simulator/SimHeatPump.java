@@ -43,6 +43,7 @@ final class SimHeatPump implements PlanableResource {
 	private HeatPumpMode priorHeatPumpMode = HeatPumpMode.NORMAL;
 	private double[] outdoorForecastC = { 10 };
 	private double[] ghiForecast = { Double.NaN };
+	private double[][] zoneHeatForecastW = null;
 	private List<Instant> starts = List.of();
 	private ZonePlanning[] planning;
 	private ZonePlanning.Result[][] lastZonePlans;
@@ -74,23 +75,27 @@ final class SimHeatPump implements PlanableResource {
 	 *
 	 * @param outdoorC the forecast, one per slot
 	 * @param ghiWm2   the global irradiance, one per slot (NaN for none)
+	 * @param zoneHeatW the free heat per zone and slot (W), or null for none
 	 * @param starts   the slots' starts
 	 */
-	void setForecast(double[] outdoorC, double[] ghiWm2, List<Instant> starts) {
+	void setForecast(double[] outdoorC, double[] ghiWm2, double[][] zoneHeatW, List<Instant> starts) {
 		this.outdoorForecastC = outdoorC.clone();
 		this.ghiForecast = ghiWm2.clone();
+		this.zoneHeatForecastW = zoneHeatW;
 		this.starts = List.copyOf(starts);
 	}
 
 	/**
 	 * A zone's physics. With a solar area its sun enters as the sol-air
 	 * temperature (outdoor + sun / H), so the zone model keeps constant gains;
-	 * the heat pump's COP stays on the real outdoor temperature.
+	 * the heat pump's COP stays on the real outdoor temperature. Free heat (solar
+	 * collectors) enters the same way.
 	 */
-	private ZonePhysicsConfig physics(Scenario.HeatZone zone, double[] outdoorC, double[] ghiWm2) {
+	private ZonePhysicsConfig physics(Scenario.HeatZone zone, double[] outdoorC, double[] ghiWm2, double[] heatW) {
 		var effective = new double[outdoorC.length];
 		for (var i = 0; i < outdoorC.length; i++) {
-			effective[i] = zone.solAirC(outdoorC[i], i < ghiWm2.length ? ghiWm2[i] : Double.NaN);
+			effective[i] = zone.effectiveOutdoorC(outdoorC[i], i < ghiWm2.length ? ghiWm2[i] : Double.NaN,
+					heatW != null && i < heatW.length ? heatW[i] : 0);
 		}
 		return new ZonePhysicsConfig(true, zone.capacityKwhPerK(), zone.heatLossWPerK(), zone.emitterW(),
 				zone.emitterW(), zone.minC(), zone.maxC(), Efficiency.parse("", ""), effective, zone.gainsW(), 1,
@@ -112,7 +117,8 @@ final class SimHeatPump implements PlanableResource {
 				schedule[i] = zone.schedule().targetC(this.starts.get(Math.min(i, this.starts.size() - 1)),
 						this.zoneId);
 			}
-			var physics = this.physics(zone, this.outdoorForecastC, this.ghiForecast);
+			var physics = this.physics(zone, this.outdoorForecastC, this.ghiForecast,
+					this.zoneHeatForecastW == null ? null : this.zoneHeatForecastW[z]);
 			var template = new ZonePlanning(physics, new ZoneModeSwitchingMatrix(DeviceType.MODULATING, 0, 1, 1),
 					zone.boostOffsetK(), zone.cost(), zone.endOfHorizonFactor(), null, schedule);
 			var child = new ZoneHeatConsumer(zone.id(), physics, template, this.roomC[z], this.priorMode[z],
@@ -142,10 +148,12 @@ final class SimHeatPump implements PlanableResource {
 	 * @param start    the slot's start
 	 * @param outdoorC the actual outdoor temperature, in °C
 	 * @param ghiWm2   the actual global irradiance, in W/m², NaN for none
+	 * @param zoneHeatW the free heat per zone (W), or null for none
 	 * @param buyEurPerKwh the actual electricity price
 	 * @return what happened
 	 */
-	Executed execute(int slot, Instant start, double outdoorC, double ghiWm2, double buyEurPerKwh) {
+	Executed execute(int slot, Instant start, double outdoorC, double ghiWm2, double[] zoneHeatW,
+			double buyEurPerKwh) {
 		var config = this.heatPump.config();
 		var hybrid = config.hybrid();
 		var copNormal = config.cop(Circuit.SPACE_HEATING, outdoorC, false);
@@ -156,9 +164,10 @@ final class SimHeatPump implements PlanableResource {
 		// What the heat pump (and a hybrid's boiler) can't hold at this outdoor temperature: the
 		// zones' loss at their targets minus the gains. A backup heater that waits covers only that.
 		var steadyW = 0.0;
-		for (var zone : zones) {
+		for (var z = 0; z < zones.size(); z++) {
+			var zone = zones.get(z);
 			steadyW += Math.max(0, zone.heatLossWPerK() * (zone.schedule().targetC(start, this.zoneId) - outdoorC)
-					- zone.gainsW(ghiWm2));
+					- zone.gainsW(ghiWm2) - (zoneHeatW == null ? 0 : zoneHeatW[z]));
 		}
 		var shortfallW = Math.max(0, steadyW - heatPumpW - boilerW);
 		var backups = this.heatPump.backups();
@@ -186,7 +195,8 @@ final class SimHeatPump implements PlanableResource {
 				modes[z] = this.lastZonePlans[z][0].plan().slots().get(slot).mode();
 				setpoints[z] = this.planning[z].setpointFor(modes[z], slot);
 			}
-			physics[z] = new ZonePhysics(this.physics(zone, new double[] { outdoorC }, new double[] { ghiWm2 }));
+			physics[z] = new ZonePhysics(this.physics(zone, new double[] { outdoorC }, new double[] { ghiWm2 },
+					zoneHeatW == null ? null : new double[] { zoneHeatW[z] }));
 			// What the zone would take without a limit (its emitters still limit it).
 			needW[z] = physics[z].apply(this.roomC[z], modes[z], 0, Double.MAX_VALUE, setpoints[z]).energyUsedWh()
 					/ this.slotHours;

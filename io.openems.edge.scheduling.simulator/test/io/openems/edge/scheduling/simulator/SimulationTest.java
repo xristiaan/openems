@@ -184,6 +184,28 @@ class SimulationTest {
 	}
 
 	@Test
+	void freeHeatIntoAPoolSavesHeatPumpElectricity() throws Exception {
+		var kwh = new double[2];
+		for (var i = 0; i < 2; i++) {
+			var sc = withPool(null);
+			// The same scenario with 3 kW of collector heat into the pool every slot.
+			if (i == 1) {
+				var slots = new java.util.ArrayList<Scenario.Slot>();
+				for (var s : sc.slots()) {
+					slots.add(new Scenario.Slot(s.start(), s.loadW(), s.pvW(), s.spotEurPerKwh(), s.pvForecastW(),
+							s.outdoorC(), s.outdoorForecastC(), s.ghiWm2(), s.loadPeakW(), java.util.Map.of("pool", 3000.0)));
+				}
+				sc = new Scenario(sc.name(), sc.zone(), sc.grid(), sc.tariff(), sc.planning(), sc.battery(), sc.pv(), sc.ev(),
+						sc.heatPump(), slots);
+			}
+			var simulation = new Simulation(sc);
+			var summary = Report.summary(sc, simulation.run(), null, simulation.heatPumpTotals());
+			kwh[i] = summary.getAsJsonObject("heatPump").get("electricKwh").getAsDouble();
+		}
+		assertTrue(kwh[1] < 0.5 * kwh[0], "3 kW of free heat covers most of the 400 W/K x 9 K loss: " + kwh[1] + " vs " + kwh[0]);
+	}
+
+	@Test
 	void theSunOnAPoolSavesHeatPumpElectricity() throws Exception {
 		var kwh = new double[2];
 		var i = 0;
