@@ -354,9 +354,21 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param ghiWm2        the global horizontal irradiance, in W/m², or null
 	 *                          (the sun on a zone with a solar area, perfect
 	 *                          forecast)
+	 * @param loadPeakW     the highest consumption within the slot, in W, or
+	 *                          null (then loadW): a short peak (a sauna heating
+	 *                          up for half an hour) that the slot's average hides
 	 */
 	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW,
-			Double outdoorC, Double outdoorForecastC, Double ghiWm2) {
+			Double outdoorC, Double outdoorForecastC, Double ghiWm2, Double loadPeakW) {
+
+		/**
+		 * What the consumption rises above its average within the slot.
+		 *
+		 * @return the peak above loadW, in W, at least 0
+		 */
+		public double peakExtraW() {
+			return this.loadPeakW == null ? 0 : Math.max(0, this.loadPeakW - this.loadW);
+		}
 	}
 
 	/**
@@ -407,7 +419,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 					: null;
 			slots.add(new Slot(Instant.parse(str(s, "start", null)), num(s, "loadW", 0), num(s, "pvW", 0),
 					num(s, "spotEurPerKwh", Double.NaN), forecast, optional(s, "outdoorC"),
-					optional(s, "outdoorForecastC"), optional(s, "ghiWm2")));
+					optional(s, "outdoorForecastC"), optional(s, "ghiWm2"), optional(s, "loadPeakW")));
 		}
 		checkSlots(slots);
 		if (heatPump != null && slots.stream().anyMatch(s -> s.outdoorC() == null)) {

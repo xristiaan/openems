@@ -292,6 +292,51 @@ class SimulationTest {
 				.getAsJsonObject("referenceNoBattery").get("importKwh").getAsDouble(), summary.toString());
 	}
 
+	/** The scenario with a 5 kW peak within every night hour (a sauna heating up) and a connection limit. */
+	private static Scenario withNightPeak(double limitW) {
+		var json = scenario(true, "perfect");
+		var grid = new JsonObject();
+		grid.addProperty("importCapacityW", limitW);
+		json.add("grid", grid);
+		for (var e : json.getAsJsonArray("slots")) {
+			var s = e.getAsJsonObject();
+			var hour = Instant.parse(s.get("start").getAsString()).plusSeconds(7200).toString().substring(11, 13);
+			if (Integer.parseInt(hour) < 6) {
+				s.addProperty("loadPeakW", s.get("loadW").getAsDouble() + 5000);
+			}
+		}
+		return Scenario.parse(json);
+	}
+
+	@Test
+	void aPeakWithinTheSlotKeepsItsRoomOnTheConnection() throws Exception {
+		var sc = withNightPeak(6000);
+		var quarters = new Simulation(sc).run();
+		// Without the peak the battery charges at full power in the cheap night (above 600 W); with it
+		// the night's room is 600 W, so it charges less then (or at other hours).
+		var nightCharge = 0.0;
+		for (var q : quarters) {
+			if (q.peakExtraW() > 0) {
+				assertTrue(q.gridW() + q.peakExtraW() <= 6000 + 1, "peak " + (q.gridW() + q.peakExtraW()));
+				nightCharge = Math.max(nightCharge, q.batteryW());
+			}
+		}
+		assertTrue(nightCharge <= 600 + 1, "night charging " + nightCharge);
+		var summary = Report.summary(sc, quarters);
+		var ems = summary.getAsJsonObject("ems");
+		assertTrue(ems.get("peakImportW").getAsDouble() >= 5400, ems.toString());
+		assertEquals(0, ems.get("aboveCapacityHours").getAsDouble(), 1e-9, ems.toString());
+		assertEquals(0, summary.getAsJsonObject("referenceNoBattery").get("aboveCapacityHours").getAsDouble(), 1e-9);
+	}
+
+	@Test
+	void hoursAboveTheConnectionCountThePeakWithinTheSlot() throws Exception {
+		var sc = withNightPeak(5000);
+		var summary = Report.summary(sc, new Simulation(sc).run());
+		// 400 W + 5 kW peak above 5 kW: every night hour, 6 hours on 2 days.
+		assertEquals(12, summary.getAsJsonObject("referenceNoBattery").get("aboveCapacityHours").getAsDouble(), 1e-9);
+	}
+
 	@Test
 	void withoutBatteryTheEmsIsTheReference() throws Exception {
 		var sc = Scenario.parse(scenario(false, "perfect"));

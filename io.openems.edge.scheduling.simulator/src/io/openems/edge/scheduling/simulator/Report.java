@@ -98,12 +98,13 @@ final class Report {
 		}
 
 		final var zone = scenario.zone();
-		var ems = totals(kwh, quarters, zone, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
+		final var limitW = scenario.grid().importCapacityW();
+		var ems = totals(kwh, limitW, quarters, zone, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
 				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur, Simulation.Quarter::pvW);
-		var noBattery = totals(kwh, quarters, zone, Simulation.Quarter::refNoBatteryGridW,
+		var noBattery = totals(kwh, limitW, quarters, zone, Simulation.Quarter::refNoBatteryGridW,
 				Simulation.Quarter::refNoBatteryCostEur, q -> 0, Simulation.Quarter::refGasEur,
 				Simulation.Quarter::pvAvailableW);
-		var self = totals(kwh, quarters, zone, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
+		var self = totals(kwh, limitW, quarters, zone, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
 				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur, Simulation.Quarter::pvAvailableW);
 		json.add("ems", ems);
 		json.add("referenceNoBattery", noBattery);
@@ -119,7 +120,7 @@ final class Report {
 		return json;
 	}
 
-	private static JsonObject totals(double kwh, List<Simulation.Quarter> quarters, ZoneId zone,
+	private static JsonObject totals(double kwh, double limitW, List<Simulation.Quarter> quarters, ZoneId zone,
 			ToDoubleFunction<Simulation.Quarter> grid,
 			ToDoubleFunction<Simulation.Quarter> cost,
 			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas,
@@ -134,15 +135,22 @@ final class Report {
 		var exported = 0.0;
 		var energy = 0.0;
 		var wearing = 0.0;
+		// The grid's peak: the slot's average plus the consumption's peak within it (a sauna
+		// heating up); above: the hours in which that peak goes over the connection.
 		var peak = 0.0;
+		var aboveHours = 0.0;
 		for (var q : quarters) {
 			var g = grid.applyAsDouble(q);
+			var gPeak = g + q.peakExtraW();
+			if (gPeak > limitW + 1) {
+				aboveHours += kwh * 1000;
+			}
 			imported += Math.max(0, g) * kwh;
 			exported += Math.max(0, -g) * kwh;
 			energy += cost.applyAsDouble(q);
 			wearing += wear.applyAsDouble(q);
 			gasEur += gas.applyAsDouble(q);
-			peak = Math.max(peak, g);
+			peak = Math.max(peak, gPeak);
 			var m = q.start().atZone(zone).getMonthValue() - 1;
 			monthImport[m] += Math.max(0, g) * kwh;
 			monthExport[m] += Math.max(0, -g) * kwh;
@@ -162,6 +170,7 @@ final class Report {
 		json.addProperty("importKwh", round(imported));
 		json.addProperty("exportKwh", round(exported));
 		json.addProperty("peakImportW", Math.round(peak));
+		json.addProperty("aboveCapacityHours", round(aboveHours));
 		json.addProperty("energyEur", round(energy));
 		json.addProperty("wearEur", round(wearing));
 		if (gasEur != 0) {

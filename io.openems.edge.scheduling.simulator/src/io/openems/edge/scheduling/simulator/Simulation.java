@@ -80,6 +80,9 @@ public final class Simulation {
 	 * @param refGasEur           the references: the gas cost
 	 * @param refRoomC            the references: the zone's temperature
 	 * @param outdoorC            the outdoor temperature, or NaN
+	 * @param peakExtraW          the consumption's peak above its average
+	 *                                within the quarter (Slot.loadPeakW), in W:
+	 *                                the grid's peak is gridW plus this
 	 */
 	public record Quarter(Instant start, double loadW, double pvAvailableW, double pvW, String pvMode,
 			double batteryW, String batteryMode, double soc, double gridW, double buyEurPerKwh,
@@ -87,7 +90,7 @@ public final class Simulation {
 			double refNoBatteryGridW, double refNoBatteryCostEur, double refSelfGridW, double refSelfCostEur,
 			double refSelfWearEur, double refSelfSoc, double evW, String evMode, double evSoc, double refEvW,
 			double heatPumpW, double heatW, double gasEur, double roomC, String zoneMode, double refHeatPumpW,
-			double refGasEur, double refRoomC, double outdoorC) {
+			double refGasEur, double refRoomC, double outdoorC, double peakExtraW) {
 	}
 
 	/**
@@ -150,7 +153,8 @@ public final class Simulation {
 				for (var h = 0; h < horizon; h++) {
 					buy[h] = sc.tariff().buy().apply(spot[h]);
 					sell[h] = sc.tariff().sell().apply(spot[h]);
-					importW[h] = Math.max(0, sc.grid().importCapacityW() - baseLoadW[h]);
+					// A known peak within the slot (a sauna's habit) keeps its room free.
+					importW[h] = Math.max(0, sc.grid().importCapacityW() - baseLoadW[h] - slots.get(t + h).peakExtraW());
 					exportW[h] = Math.max(0, sc.grid().exportCapacityW() + baseLoadW[h]);
 				}
 				if (pv != null) {
@@ -221,7 +225,7 @@ public final class Simulation {
 			var soc = Double.NaN;
 			if (battery != null) {
 				var residualW = now.loadW() - pvW + evW + heatPumpW;
-				var executed = batteryPlanned ? battery.execute(residualW, k, sc.grid().importCapacityW()) : battery.step(BatteryMode.ON, residualW);
+				var executed = batteryPlanned ? battery.execute(residualW, k, sc.grid().importCapacityW() - now.peakExtraW()) : battery.step(BatteryMode.ON, residualW);
 				batteryW = executed.chargeW();
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();
@@ -253,7 +257,7 @@ public final class Simulation {
 					this.cost(refNoBatteryGridW, actualBuy, actualSell), refSelfGridW,
 					this.cost(refSelfGridW, actualBuy, actualSell), refSelfWear, refSelfSoc, evW, evMode, evSoc, refEvW,
 					heatPumpW, heatW, gasEur, roomC, zoneMode, refHeatPumpW, refGasEur, refRoomC,
-					now.outdoorC() == null ? Double.NaN : now.outdoorC()));
+					now.outdoorC() == null ? Double.NaN : now.outdoorC(), now.peakExtraW()));
 		}
 		this.batteryLimitedKwh = battery == null ? 0 : battery.limitedKwh();
 		if (ev != null) {

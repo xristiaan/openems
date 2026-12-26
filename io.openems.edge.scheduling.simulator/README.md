@@ -123,7 +123,11 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   uses: quarters like on the Pi, or hours for fast year simulations (`horizonSlots` then counts
   hours; EV `minSlotsInMode` too). With hour slots planned once a day a year takes about 10 s,
   for 3-5 % less saving than quarters planned every quarter (7207HS-23). `loadW` is the site's own consumption without
-  battery and PV; `pvW` what PV could produce uncurtailed.
+  battery and PV; `pvW` what PV could produce uncurtailed. An optional `loadPeakW` is the
+  highest consumption within the slot (a sauna heating up for half an hour in an hour slot):
+  the planning and the battery's charging keep that room free under `importCapacityW`, and
+  the summary's `peakImportW` per strategy is the slot's grid power plus that peak, with
+  `aboveCapacityHours` the hours in which it goes above `importCapacityW`.
 - Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`, per quarter, no netting
   (saldering). Selling earns the market price without energy tax or VAT back: leave `tax`
   and `vat` of `sell` at 0 (the default). The Rekenmodule's feed-in modes map onto it:
