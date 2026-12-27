@@ -128,6 +128,11 @@ Every setting has a default (the controllers' defaults); only `slots` is require
   the planning and the battery's charging keep that room free under `importCapacityW`, and
   the summary's `peakImportW` per strategy is the slot's grid power plus that peak, with
   `aboveCapacityHours` the hours in which it goes above `importCapacityW`.
+- `days` (per strategy): the typical day per meteorological season (`winter`, `spring`, `summer`,
+  `autumn`), per local hour: `useW` (base load + car + heat pump; `p50`, `p90`), `pvW` (`p50`,
+  `p90`), `gridW` (`p10`, `p50`, `p90`, and `max` with the peak within the slot), `socPct` (`p10`,
+  `p50`, `p90`; with a battery), and `days`, `useKwh`, `pvKwh`, `importKwh`, `exportKwh` (per day
+  on average) and `aboveHours` (in the season).
 - Prices: `(spot · spotFactor + add + tax) · (1 + vat/100)`, per quarter, no netting
   (saldering). Selling earns the market price without energy tax or VAT back: leave `tax`
   and `vat` of `sell` at 0 (the default). The Rekenmodule's feed-in modes map onto it:

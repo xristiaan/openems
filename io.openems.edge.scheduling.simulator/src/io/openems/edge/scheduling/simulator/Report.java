@@ -5,12 +5,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.function.ToDoubleFunction;
 
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
 /**
@@ -99,13 +104,19 @@ final class Report {
 
 		final var zone = scenario.zone();
 		final var limitW = scenario.grid().importCapacityW();
+		// The house's use per strategy: the base load, the car and the heat pump as that strategy steers them.
+		final ToDoubleFunction<Simulation.Quarter> use = q -> q.loadW() + q.evW() + q.heatPumpW();
+		final ToDoubleFunction<Simulation.Quarter> refUse = q -> q.loadW() + q.refEvW() + q.refHeatPumpW();
+		final var hasBattery = scenario.battery() != null;
 		var ems = totals(kwh, limitW, quarters, zone, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
-				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur, Simulation.Quarter::pvW);
+				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur, Simulation.Quarter::pvW, use,
+				hasBattery ? Simulation.Quarter::soc : null);
 		var noBattery = totals(kwh, limitW, quarters, zone, Simulation.Quarter::refNoBatteryGridW,
 				Simulation.Quarter::refNoBatteryCostEur, q -> 0, Simulation.Quarter::refGasEur,
-				Simulation.Quarter::pvAvailableW);
+				Simulation.Quarter::pvAvailableW, refUse, null);
 		var self = totals(kwh, limitW, quarters, zone, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
-				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur, Simulation.Quarter::pvAvailableW);
+				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur, Simulation.Quarter::pvAvailableW,
+				refUse, hasBattery ? Simulation.Quarter::refSelfSoc : null);
 		json.add("ems", ems);
 		json.add("referenceNoBattery", noBattery);
 		if (scenario.battery() != null) {
@@ -124,7 +135,9 @@ final class Report {
 			ToDoubleFunction<Simulation.Quarter> grid,
 			ToDoubleFunction<Simulation.Quarter> cost,
 			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas,
-			ToDoubleFunction<Simulation.Quarter> pv) {
+			ToDoubleFunction<Simulation.Quarter> pv, ToDoubleFunction<Simulation.Quarter> use,
+			ToDoubleFunction<Simulation.Quarter> soc) {
+		var days = new SeasonDays(soc != null);
 		// Per calendar month (local time): import, export, PV used and energy costs, for the report.
 		var monthImport = new double[12];
 		var monthExport = new double[12];
@@ -156,6 +169,8 @@ final class Report {
 			monthExport[m] += Math.max(0, -g) * kwh;
 			monthPv[m] += pv.applyAsDouble(q) * kwh;
 			monthEur[m] += cost.applyAsDouble(q) + gas.applyAsDouble(q);
+			days.add(q.start().atZone(zone), kwh, use.applyAsDouble(q), pv.applyAsDouble(q), g, gPeak,
+					soc == null ? 0 : soc.applyAsDouble(q), gPeak > limitW + 1);
 		}
 		var months = new JsonArray();
 		for (var m = 0; m < 12; m++) {
@@ -178,7 +193,103 @@ final class Report {
 		}
 		json.addProperty("totalEur", round(energy + wearing + gasEur));
 		json.add("months", months);
+		json.add("days", days.toJson());
 		return json;
+	}
+
+	/**
+	 * The typical day per season (meteorological: winter = Dec-Feb, ...), for the
+	 * portal's charts: per local hour of the day the median and a busy value (90th
+	 * percentile) of the house's use, the PV and the grid (import positive; with
+	 * the 10th percentile, for export, and the highest import with the peak within
+	 * the slot), the battery's state of charge (10th, 50th, 90th percentile, %),
+	 * and per day on average the energy and the hours above the connection.
+	 */
+	private static final class SeasonDays {
+		private static final String[] SEASONS = { "winter", "spring", "summer", "autumn" };
+		private static final int[] SEASON_OF_MONTH = { 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 0 };
+		private final boolean soc;
+		@SuppressWarnings("unchecked")
+		private final List<double[]>[][] values = new List[4][24];
+		private final double[][] energy = new double[4][5];
+		private final Set<String>[] dates;
+
+		@SuppressWarnings("unchecked")
+		SeasonDays(boolean soc) {
+			this.soc = soc;
+			for (var s = 0; s < 4; s++) {
+				for (var h = 0; h < 24; h++) {
+					this.values[s][h] = new ArrayList<>();
+				}
+			}
+			this.dates = new Set[4];
+			for (var s = 0; s < 4; s++) {
+				this.dates[s] = new HashSet<>();
+			}
+		}
+
+		void add(ZonedDateTime t, double kwh, double useW, double pvW, double gridW, double peakW,
+				double socFrac, boolean above) {
+			var s = SEASON_OF_MONTH[t.getMonthValue() - 1];
+			this.values[s][t.getHour()].add(new double[] { useW, pvW, gridW, peakW, socFrac * 100 });
+			this.dates[s].add(t.toLocalDate().toString());
+			var e = this.energy[s];
+			e[0] += useW * kwh;
+			e[1] += pvW * kwh;
+			e[2] += Math.max(0, gridW) * kwh;
+			e[3] += Math.max(0, -gridW) * kwh;
+			e[4] += above ? kwh * 1000 : 0;
+		}
+
+		JsonObject toJson() {
+			var json = new JsonObject();
+			for (var s = 0; s < 4; s++) {
+				var n = this.dates[s].size();
+				if (n == 0) {
+					continue;
+				}
+				var season = new JsonObject();
+				season.addProperty("days", n);
+				var e = this.energy[s];
+				season.addProperty("useKwh", round(e[0] / n));
+				season.addProperty("pvKwh", round(e[1] / n));
+				season.addProperty("importKwh", round(e[2] / n));
+				season.addProperty("exportKwh", round(e[3] / n));
+				season.addProperty("aboveHours", round(e[4]));
+				season.add("useW", this.stats(s, 0, 0.5, 0.9));
+				season.add("pvW", this.stats(s, 1, 0.5, 0.9));
+				var grid = this.stats(s, 2, 0.1, 0.5, 0.9);
+				grid.add("max", this.stats(s, 3, 1.0).get("p100"));
+				season.add("gridW", grid);
+				if (this.soc) {
+					season.add("socPct", this.stats(s, 4, 0.1, 0.5, 0.9));
+				}
+				json.add(SEASONS[s], season);
+			}
+			return json;
+		}
+
+		private JsonObject stats(int s, int k, double... ps) {
+			var json = new JsonObject();
+			var arrays = new JsonArray[ps.length];
+			for (var i = 0; i < ps.length; i++) {
+				arrays[i] = new JsonArray();
+			}
+			for (var h = 0; h < 24; h++) {
+				var v = this.values[s][h].stream().mapToDouble(x -> x[k]).sorted().toArray();
+				for (var i = 0; i < ps.length; i++) {
+					if (v.length == 0) {
+						arrays[i].add(JsonNull.INSTANCE);
+					} else {
+						arrays[i].add(Math.round(v[(int) Math.round(ps[i] * (v.length - 1))]));
+					}
+				}
+			}
+			for (var i = 0; i < ps.length; i++) {
+				json.add("p" + Math.round(ps[i] * 100), arrays[i]);
+			}
+			return json;
+		}
 	}
 
 	private static JsonObject heatPumpSummary(double kwh, List<Simulation.Quarter> quarters,

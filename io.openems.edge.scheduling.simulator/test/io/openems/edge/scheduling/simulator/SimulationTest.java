@@ -357,6 +357,23 @@ class SimulationTest {
 		var summary = Report.summary(sc, new Simulation(sc).run());
 		// 400 W + 5 kW peak above 5 kW: every night hour, 6 hours on 2 days.
 		assertEquals(12, summary.getAsJsonObject("referenceNoBattery").get("aboveCapacityHours").getAsDouble(), 1e-9);
+		// The typical days per season: the hours above add up, 24 hours per series, the battery's charge level.
+		var above = 0.0;
+		var seasons = 0;
+		for (var entry : summary.getAsJsonObject("referenceNoBattery").getAsJsonObject("days").entrySet()) {
+			var season = entry.getValue().getAsJsonObject();
+			above += season.get("aboveHours").getAsDouble();
+			seasons++;
+			assertEquals(24, season.getAsJsonObject("useW").getAsJsonArray("p50").size());
+			assertEquals(24, season.getAsJsonObject("gridW").getAsJsonArray("max").size());
+			assertTrue(!season.has("socPct"), "no battery in the reference without one");
+		}
+		assertTrue(seasons >= 1);
+		assertEquals(12, above, 1e-9);
+		var ems = summary.getAsJsonObject("ems").getAsJsonObject("days");
+		for (var entry : ems.entrySet()) {
+			assertEquals(24, entry.getValue().getAsJsonObject().getAsJsonObject("socPct").getAsJsonArray("p50").size());
+		}
 	}
 
 	@Test
