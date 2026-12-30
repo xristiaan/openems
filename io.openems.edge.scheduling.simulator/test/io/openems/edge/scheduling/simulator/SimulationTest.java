@@ -360,6 +360,7 @@ class SimulationTest {
 		// The typical days per season: the hours above add up, 24 hours per series, the battery's charge level.
 		var above = 0.0;
 		var seasons = 0;
+		var overDays = 0;
 		for (var entry : summary.getAsJsonObject("referenceNoBattery").getAsJsonObject("days").entrySet()) {
 			var season = entry.getValue().getAsJsonObject();
 			above += season.get("aboveHours").getAsDouble();
@@ -367,9 +368,20 @@ class SimulationTest {
 			assertEquals(24, season.getAsJsonObject("useW").getAsJsonArray("p50").size());
 			assertEquals(24, season.getAsJsonObject("gridW").getAsJsonArray("max").size());
 			assertTrue(!season.has("socPct"), "no battery in the reference without one");
+			// the main fuse: the worst day per hour, and the days by their highest load
+			assertEquals(24, season.getAsJsonObject("worstDay").getAsJsonArray("peakW").size());
+			var peakDays = season.getAsJsonArray("peakDays");
+			var n = 0;
+			for (var c : peakDays) {
+				n += c.getAsInt();
+			}
+			assertEquals(season.get("days").getAsInt(), n);
+			overDays += peakDays.get(2).getAsInt() + peakDays.get(3).getAsInt();
 		}
 		assertTrue(seasons >= 1);
 		assertEquals(12, above, 1e-9);
+		// 5.4 kW on a 5 kW connection (108 %) on 2 days
+		assertEquals(2, overDays);
 		var ems = summary.getAsJsonObject("ems").getAsJsonObject("days");
 		for (var entry : ems.entrySet()) {
 			assertEquals(24, entry.getValue().getAsJsonObject().getAsJsonObject("socPct").getAsJsonArray("p50").size());

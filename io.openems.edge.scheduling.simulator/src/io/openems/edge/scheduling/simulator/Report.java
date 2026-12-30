@@ -7,6 +7,9 @@ import java.nio.file.Path;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -137,7 +140,7 @@ final class Report {
 			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas,
 			ToDoubleFunction<Simulation.Quarter> pv, ToDoubleFunction<Simulation.Quarter> use,
 			ToDoubleFunction<Simulation.Quarter> soc) {
-		var days = new SeasonDays(soc != null);
+		var days = new SeasonDays(soc != null, limitW);
 		// Per calendar month (local time): import, export, PV used and energy costs, for the report.
 		var monthImport = new double[12];
 		var monthExport = new double[12];
@@ -204,6 +207,10 @@ final class Report {
 	 * the 10th percentile, for export, and the highest import with the peak within
 	 * the slot), the battery's state of charge (10th, 50th, 90th percentile, %),
 	 * and per day on average the energy and the hours above the connection.
+	 * For the main fuse (2026-12-30): per season the day whose highest import came
+	 * closest to the connection (its highest import per hour, with the peak within
+	 * the slot), and how many days stayed below 80 %, reached 80-100 %, 100-145 %
+	 * (a fuse holds this for a while) or went above 145 % (it trips within the hour).
 	 */
 	private static final class SeasonDays {
 		private static final String[] SEASONS = { "winter", "spring", "summer", "autumn" };
@@ -213,10 +220,17 @@ final class Report {
 		private final List<double[]>[][] values = new List[4][24];
 		private final double[][] energy = new double[4][5];
 		private final Set<String>[] dates;
+		private final double limitW;
+		@SuppressWarnings("unchecked")
+		private final Map<String, double[]>[] dayPeaks = new Map[4];
 
 		@SuppressWarnings("unchecked")
-		SeasonDays(boolean soc) {
+		SeasonDays(boolean soc, double limitW) {
 			this.soc = soc;
+			this.limitW = limitW;
+			for (var s = 0; s < 4; s++) {
+				this.dayPeaks[s] = new HashMap<>();
+			}
 			for (var s = 0; s < 4; s++) {
 				for (var h = 0; h < 24; h++) {
 					this.values[s][h] = new ArrayList<>();
@@ -233,6 +247,13 @@ final class Report {
 			var s = SEASON_OF_MONTH[t.getMonthValue() - 1];
 			this.values[s][t.getHour()].add(new double[] { useW, pvW, gridW, peakW, socFrac * 100 });
 			this.dates[s].add(t.toLocalDate().toString());
+			var hours = this.dayPeaks[s].computeIfAbsent(t.toLocalDate().toString(), d -> {
+				var a = new double[24];
+				Arrays.fill(a, Double.NaN);
+				return a;
+			});
+			var h = t.getHour();
+			hours[h] = Double.isNaN(hours[h]) ? peakW : Math.max(hours[h], peakW);
 			var e = this.energy[s];
 			e[0] += useW * kwh;
 			e[1] += pvW * kwh;
@@ -264,9 +285,61 @@ final class Report {
 				if (this.soc) {
 					season.add("socPct", this.stats(s, 4, 0.1, 0.5, 0.9));
 				}
+				this.fuse(s, season);
 				json.add(SEASONS[s], season);
 			}
 			return json;
+		}
+
+		private static double dayMax(double[] hours) {
+			var m = Double.NEGATIVE_INFINITY;
+			for (var v : hours) {
+				if (!Double.isNaN(v)) {
+					m = Math.max(m, v);
+				}
+			}
+			return m;
+		}
+
+		private void fuse(int s, JsonObject season) {
+			String worstDate = null;
+			double[] worst = null;
+			var counts = new int[4];
+			var limit = this.limitW > 0 && Double.isFinite(this.limitW);
+			for (var entry : this.dayPeaks[s].entrySet()) {
+				var m = dayMax(entry.getValue());
+				if (worst == null || m > dayMax(worst)
+						|| m == dayMax(worst) && entry.getKey().compareTo(worstDate) < 0) {
+					worst = entry.getValue();
+					worstDate = entry.getKey();
+				}
+				if (limit) {
+					var r = m / this.limitW;
+					counts[r < 0.8 ? 0 : r <= 1.0 ? 1 : r <= 1.45 ? 2 : 3]++;
+				}
+			}
+			if (worst == null) {
+				return;
+			}
+			var day = new JsonObject();
+			day.addProperty("date", worstDate);
+			var peaks = new JsonArray();
+			for (var v : worst) {
+				if (Double.isNaN(v)) {
+					peaks.add(JsonNull.INSTANCE);
+				} else {
+					peaks.add(Math.round(v));
+				}
+			}
+			day.add("peakW", peaks);
+			season.add("worstDay", day);
+			if (limit) {
+				var c = new JsonArray();
+				for (var n : counts) {
+					c.add(n);
+				}
+				season.add("peakDays", c);
+			}
 		}
 
 		private JsonObject stats(int s, int k, double... ps) {
