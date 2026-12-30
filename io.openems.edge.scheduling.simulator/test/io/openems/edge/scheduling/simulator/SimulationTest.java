@@ -193,7 +193,7 @@ class SimulationTest {
 				var slots = new java.util.ArrayList<Scenario.Slot>();
 				for (var s : sc.slots()) {
 					slots.add(new Scenario.Slot(s.start(), s.loadW(), s.pvW(), s.spotEurPerKwh(), s.pvForecastW(),
-							s.outdoorC(), s.outdoorForecastC(), s.ghiWm2(), s.loadPeakW(), java.util.Map.of("pool", 3000.0)));
+							s.outdoorC(), s.outdoorForecastC(), s.ghiWm2(), s.loadPeakW(), java.util.Map.of("pool", 3000.0), null, null));
 				}
 				sc = new Scenario(sc.name(), sc.zone(), sc.grid(), sc.tariff(), sc.planning(), sc.battery(), sc.pv(), sc.ev(),
 						sc.heatPump(), slots);
@@ -328,6 +328,49 @@ class SimulationTest {
 			}
 		}
 		return Scenario.parse(json);
+	}
+
+	@Test
+	void theMainFuseTripsPerPhase() throws Exception {
+		// 9 kW over three phases is 3 kW a phase; the night's 5 kW peak entirely on L1.
+		var json = scenario(true, "perfect");
+		var grid = new JsonObject();
+		grid.addProperty("importCapacityW", 9000);
+		json.add("grid", grid);
+		for (var e : json.getAsJsonArray("slots")) {
+			var s = e.getAsJsonObject();
+			var hour = Instant.parse(s.get("start").getAsString()).plusSeconds(7200).toString().substring(11, 13);
+			if (Integer.parseInt(hour) < 6) {
+				s.addProperty("loadPeakW", s.get("loadW").getAsDouble() + 5000);
+				var peak = new com.google.gson.JsonArray();
+				peak.add(5000);
+				peak.add(0);
+				peak.add(0);
+				s.add("peakPhaseW", peak);
+			}
+		}
+		var total = Report.summary(Scenario.parse(json), new Simulation(Scenario.parse(json)).run());
+		assertEquals(0, total.getAsJsonObject("referenceNoBattery").get("aboveCapacityHours").getAsDouble(), 1e-9,
+				"without the phases the total (5.4 kW) stays below 9 kW");
+		var phases = new JsonObject();
+		phases.addProperty("count", 3);
+		grid.add("phases", phases);
+		var sc = Scenario.parse(json);
+		var summary = Report.summary(sc, new Simulation(sc).run());
+		var ref = summary.getAsJsonObject("referenceNoBattery");
+		// L1 carries the peak: above its 3 kW every night hour, 6 hours on 2 days
+		assertEquals(12, ref.get("aboveCapacityHours").getAsDouble(), 1e-9, ref.toString());
+		assertTrue(ref.getAsJsonArray("peakPhaseW").get(0).getAsDouble() >= 5000);
+		assertTrue(ref.getAsJsonArray("peakPhaseW").get(1).getAsDouble() < 3000);
+		assertEquals(3000, ref.get("fuseW").getAsDouble(), 1e-9);
+		var overDays = 0;
+		for (var entry : ref.getAsJsonObject("days").entrySet()) {
+			var season = entry.getValue().getAsJsonObject();
+			assertEquals(3, season.getAsJsonObject("worstDay").getAsJsonArray("phaseW").size());
+			assertEquals(24, season.getAsJsonObject("gridW").getAsJsonArray("fuseMax").size());
+			overDays += season.getAsJsonArray("peakDays").get(2).getAsInt() + season.getAsJsonArray("peakDays").get(3).getAsInt();
+		}
+		assertEquals(2, overDays);
 	}
 
 	@Test

@@ -111,15 +111,25 @@ final class Report {
 		final ToDoubleFunction<Simulation.Quarter> use = q -> q.loadW() + q.evW() + q.heatPumpW();
 		final ToDoubleFunction<Simulation.Quarter> refUse = q -> q.loadW() + q.refEvW() + q.refHeatPumpW();
 		final var hasBattery = scenario.battery() != null;
+		// Per phase (2026-12-30): the main fuse trips per phase; with the phases known the fuse's
+		// figures (hours above, the heaviest day) go by the most loaded phase.
+		final var ph = phaseSplit(scenario, quarters);
+		final var fuseW = ph != null ? scenario.grid().phaseCapacityW() : limitW;
 		var ems = totals(kwh, limitW, quarters, zone, Simulation.Quarter::gridW, Simulation.Quarter::costEur,
 				Simulation.Quarter::degradationEur, Simulation.Quarter::gasEur, Simulation.Quarter::pvW, use,
-				hasBattery ? Simulation.Quarter::soc : null);
+				hasBattery ? Simulation.Quarter::soc : null, fuseW,
+				ph == null ? null : ph.of(Simulation.Quarter::gridW, Simulation.Quarter::pvW, Simulation.Quarter::evW,
+						Simulation.Quarter::heatPumpW));
 		var noBattery = totals(kwh, limitW, quarters, zone, Simulation.Quarter::refNoBatteryGridW,
 				Simulation.Quarter::refNoBatteryCostEur, q -> 0, Simulation.Quarter::refGasEur,
-				Simulation.Quarter::pvAvailableW, refUse, null);
+				Simulation.Quarter::pvAvailableW, refUse, null, fuseW,
+				ph == null ? null : ph.of(Simulation.Quarter::refNoBatteryGridW, Simulation.Quarter::pvAvailableW,
+						Simulation.Quarter::refEvW, Simulation.Quarter::refHeatPumpW));
 		var self = totals(kwh, limitW, quarters, zone, Simulation.Quarter::refSelfGridW, Simulation.Quarter::refSelfCostEur,
 				Simulation.Quarter::refSelfWearEur, Simulation.Quarter::refGasEur, Simulation.Quarter::pvAvailableW,
-				refUse, hasBattery ? Simulation.Quarter::refSelfSoc : null);
+				refUse, hasBattery ? Simulation.Quarter::refSelfSoc : null, fuseW,
+				ph == null ? null : ph.of(Simulation.Quarter::refSelfGridW, Simulation.Quarter::pvAvailableW,
+						Simulation.Quarter::refEvW, Simulation.Quarter::refHeatPumpW));
 		json.add("ems", ems);
 		json.add("referenceNoBattery", noBattery);
 		if (scenario.battery() != null) {
@@ -134,13 +144,62 @@ final class Report {
 		return json;
 	}
 
+	/** The highest import per phase within a quarter, in W. */
+	interface PhasePeak {
+		double[] of(int index, Simulation.Quarter q);
+	}
+
+	/** Per phase for one strategy: its grid, PV, car and heat pump. */
+	interface PhaseSplit {
+		PhasePeak of(ToDoubleFunction<Simulation.Quarter> grid, ToDoubleFunction<Simulation.Quarter> pv,
+				ToDoubleFunction<Simulation.Quarter> ev, ToDoubleFunction<Simulation.Quarter> heatPump);
+	}
+
+	/**
+	 * Splits a strategy's grid over the phases: the house's consumption and its
+	 * peak as the slot gives them per phase (else evenly), the PV, car and heat pump
+	 * by their phase shares, and what is left of the grid (the battery) by the
+	 * battery's shares. Null without phases (or on one phase).
+	 */
+	private static PhaseSplit phaseSplit(Scenario scenario, List<Simulation.Quarter> quarters) {
+		var ph = scenario.grid().phases();
+		var slots = scenario.slots();
+		if (ph == null || ph.count() != 3 || slots.size() != quarters.size()) {
+			return null;
+		}
+		return (grid, pv, ev, heatPump) -> (i, q) -> {
+			var slot = slots.get(i);
+			var load = q.loadW();
+			var extra = q.peakExtraW();
+			var gw = grid.applyAsDouble(q);
+			var pvW = pv.applyAsDouble(q);
+			var evW = ev.applyAsDouble(q);
+			var hpW = heatPump.applyAsDouble(q);
+			var batteryW = gw - (load - pvW + evW + hpW);
+			var ls = slot.loadPhaseW();
+			var lsum = ls == null ? 0 : ls[0] + ls[1] + ls[2];
+			var ps = slot.peakPhaseW();
+			var psum = ps == null ? 0 : ps[0] + ps[1] + ps[2];
+			var out = new double[3];
+			for (var p = 0; p < 3; p++) {
+				var loadShare = lsum > 0 ? ls[p] / lsum : 1.0 / 3;
+				var peakShare = psum > 0 ? ps[p] / psum : loadShare;
+				out[p] = load * loadShare + extra * peakShare + evW * ph.ev()[p] + hpW * ph.heatPump()[p]
+						- pvW * ph.pv()[p] + batteryW * ph.battery()[p];
+			}
+			return out;
+		};
+	}
+
 	private static JsonObject totals(double kwh, double limitW, List<Simulation.Quarter> quarters, ZoneId zone,
 			ToDoubleFunction<Simulation.Quarter> grid,
 			ToDoubleFunction<Simulation.Quarter> cost,
 			ToDoubleFunction<Simulation.Quarter> wear, ToDoubleFunction<Simulation.Quarter> gas,
 			ToDoubleFunction<Simulation.Quarter> pv, ToDoubleFunction<Simulation.Quarter> use,
-			ToDoubleFunction<Simulation.Quarter> soc) {
-		var days = new SeasonDays(soc != null, limitW);
+			ToDoubleFunction<Simulation.Quarter> soc, double fuseW, PhasePeak phases) {
+		var days = new SeasonDays(soc != null, fuseW);
+		var phasePeak = new double[3];
+		var index = 0;
 		// Per calendar month (local time): import, export, PV used and energy costs, for the report.
 		var monthImport = new double[12];
 		var monthExport = new double[12];
@@ -158,7 +217,17 @@ final class Report {
 		for (var q : quarters) {
 			var g = grid.applyAsDouble(q);
 			var gPeak = g + q.peakExtraW();
-			if (gPeak > limitW + 1) {
+			// what the main fuse sees: the most loaded phase, or the total without phases
+			var perPhase = phases == null ? null : phases.of(index++, q);
+			var fusePeak = gPeak;
+			if (perPhase != null) {
+				fusePeak = Math.max(perPhase[0], Math.max(perPhase[1], perPhase[2]));
+				for (var p = 0; p < 3; p++) {
+					phasePeak[p] = Math.max(phasePeak[p], perPhase[p]);
+				}
+			}
+			var above = fusePeak > fuseW + 1;
+			if (above) {
 				aboveHours += kwh * 1000;
 			}
 			imported += Math.max(0, g) * kwh;
@@ -173,7 +242,7 @@ final class Report {
 			monthPv[m] += pv.applyAsDouble(q) * kwh;
 			monthEur[m] += cost.applyAsDouble(q) + gas.applyAsDouble(q);
 			days.add(q.start().atZone(zone), kwh, use.applyAsDouble(q), pv.applyAsDouble(q), g, gPeak,
-					soc == null ? 0 : soc.applyAsDouble(q), gPeak > limitW + 1);
+					soc == null ? 0 : soc.applyAsDouble(q), above, fusePeak, perPhase);
 		}
 		var months = new JsonArray();
 		for (var m = 0; m < 12; m++) {
@@ -189,6 +258,14 @@ final class Report {
 		json.addProperty("exportKwh", round(exported));
 		json.addProperty("peakImportW", Math.round(peak));
 		json.addProperty("aboveCapacityHours", round(aboveHours));
+		if (phases != null) {
+			var pp = new JsonArray();
+			for (var v : phasePeak) {
+				pp.add(Math.round(v));
+			}
+			json.add("peakPhaseW", pp);
+			json.addProperty("fuseW", Math.round(fuseW));
+		}
 		json.addProperty("energyEur", round(energy));
 		json.addProperty("wearEur", round(wearing));
 		if (gasEur != 0) {
@@ -208,7 +285,8 @@ final class Report {
 	 * the slot), the battery's state of charge (10th, 50th, 90th percentile, %),
 	 * and per day on average the energy and the hours above the connection.
 	 * For the main fuse (2026-12-30): per season the day whose highest import came
-	 * closest to the connection (its highest import per hour, with the peak within
+	 * closest to the fuse (with the phases known: the most loaded phase against the
+	 * fuse, phaseW per phase) (its highest import per hour, with the peak within
 	 * the slot), and how many days stayed below 80 %, reached 80-100 %, 100-145 %
 	 * (a fuse holds this for a while) or went above 145 % (it trips within the hour).
 	 */
@@ -223,6 +301,8 @@ final class Report {
 		private final double limitW;
 		@SuppressWarnings("unchecked")
 		private final Map<String, double[]>[] dayPeaks = new Map[4];
+		@SuppressWarnings("unchecked")
+		private final Map<String, double[][]>[] dayPhases = new Map[4];
 
 		@SuppressWarnings("unchecked")
 		SeasonDays(boolean soc, double limitW) {
@@ -230,6 +310,7 @@ final class Report {
 			this.limitW = limitW;
 			for (var s = 0; s < 4; s++) {
 				this.dayPeaks[s] = new HashMap<>();
+				this.dayPhases[s] = new HashMap<>();
 			}
 			for (var s = 0; s < 4; s++) {
 				for (var h = 0; h < 24; h++) {
@@ -243,9 +324,22 @@ final class Report {
 		}
 
 		void add(ZonedDateTime t, double kwh, double useW, double pvW, double gridW, double peakW,
-				double socFrac, boolean above) {
+				double socFrac, boolean above, double fusePeakW, double[] phaseW) {
 			var s = SEASON_OF_MONTH[t.getMonthValue() - 1];
-			this.values[s][t.getHour()].add(new double[] { useW, pvW, gridW, peakW, socFrac * 100 });
+			this.values[s][t.getHour()].add(new double[] { useW, pvW, gridW, peakW, socFrac * 100, fusePeakW });
+			if (phaseW != null) {
+				var day = this.dayPhases[s].computeIfAbsent(t.toLocalDate().toString(), d -> {
+					var a = new double[3][24];
+					for (var row : a) {
+						Arrays.fill(row, Double.NaN);
+					}
+					return a;
+				});
+				for (var p = 0; p < 3; p++) {
+					var v = day[p][t.getHour()];
+					day[p][t.getHour()] = Double.isNaN(v) ? phaseW[p] : Math.max(v, phaseW[p]);
+				}
+			}
 			this.dates[s].add(t.toLocalDate().toString());
 			var hours = this.dayPeaks[s].computeIfAbsent(t.toLocalDate().toString(), d -> {
 				var a = new double[24];
@@ -253,7 +347,7 @@ final class Report {
 				return a;
 			});
 			var h = t.getHour();
-			hours[h] = Double.isNaN(hours[h]) ? peakW : Math.max(hours[h], peakW);
+			hours[h] = Double.isNaN(hours[h]) ? fusePeakW : Math.max(hours[h], fusePeakW);
 			var e = this.energy[s];
 			e[0] += useW * kwh;
 			e[1] += pvW * kwh;
@@ -281,6 +375,8 @@ final class Report {
 				season.add("pvW", this.stats(s, 1, 0.5, 0.9));
 				var grid = this.stats(s, 2, 0.1, 0.5, 0.9);
 				grid.add("max", this.stats(s, 3, 1.0).get("p100"));
+				// what the main fuse sees per hour at most: the most loaded phase (or the total)
+				grid.add("fuseMax", this.stats(s, 5, 1.0).get("p100"));
 				season.add("gridW", grid);
 				if (this.soc) {
 					season.add("socPct", this.stats(s, 4, 0.1, 0.5, 0.9));
@@ -332,7 +428,24 @@ final class Report {
 				}
 			}
 			day.add("peakW", peaks);
+			var phases = this.dayPhases[s].get(worstDate);
+			if (phases != null) {
+				var rows = new JsonArray();
+				for (var row : phases) {
+					var a = new JsonArray();
+					for (var v : row) {
+						if (Double.isNaN(v)) {
+							a.add(JsonNull.INSTANCE);
+						} else {
+							a.add(Math.round(v));
+						}
+					}
+					rows.add(a);
+				}
+				day.add("phaseW", rows);
+			}
 			season.add("worstDay", day);
+			season.addProperty("fuseW", Math.round(this.limitW));
 			if (limit) {
 				var c = new JsonArray();
 				for (var n : counts) {

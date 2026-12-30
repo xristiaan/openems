@@ -58,8 +58,38 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 *
 	 * @param importCapacityW the most the site may import, in W
 	 * @param exportCapacityW the most the site may export, in W (positive)
+	 * @param phases          which device is on which phase, or null (then only
+	 *                            the total is known)
 	 */
-	public record Grid(double importCapacityW, double exportCapacityW) {
+	public record Grid(double importCapacityW, double exportCapacityW, Phases phases) {
+
+		/**
+		 * The most one phase may import: the main fuse.
+		 *
+		 * @return in W
+		 */
+		public double phaseCapacityW() {
+			return this.phases == null ? this.importCapacityW : this.importCapacityW / this.phases.count();
+		}
+	}
+
+	/**
+	 * The connection's phases (2026-12-30): a main fuse trips per phase, and the
+	 * load is often spread unevenly over them. Per device its share of each phase
+	 * (three numbers that add up to 1); the house's consumption per phase comes
+	 * with each slot (Slot.loadPhaseW). Only reported: the planning still limits
+	 * the total.
+	 *
+	 * @param count    1 or 3
+	 * @param pv       the PV's shares (its inverters' phases)
+	 * @param battery  the battery's shares
+	 * @param ev       the car charger's shares
+	 * @param heatPump the heat pump's shares
+	 */
+	public record Phases(int count, double[] pv, double[] battery, double[] ev, double[] heatPump) {
+
+		/** Spread evenly over three phases. */
+		public static final double[] EVEN = { 1.0 / 3, 1.0 / 3, 1.0 / 3 };
 	}
 
 	/**
@@ -376,9 +406,13 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 * @param zoneHeatW     free heat into a heat zone, in W, by the zone's id, or
 	 *                          null: solar collectors' heat through a buffer (into
 	 *                          a pool's water, the house), perfect forecast
+	 * @param loadPhaseW    loadW per phase (L1, L2, L3), or null (then evenly)
+	 * @param peakPhaseW    the peak above loadW per phase, or null (then as
+	 *                          loadPhaseW)
 	 */
 	public record Slot(Instant start, double loadW, double pvW, double spotEurPerKwh, Double pvForecastW,
-			Double outdoorC, Double outdoorForecastC, Double ghiWm2, Double loadPeakW, Map<String, Double> zoneHeatW) {
+			Double outdoorC, Double outdoorForecastC, Double ghiWm2, Double loadPeakW, Map<String, Double> zoneHeatW,
+			double[] loadPhaseW, double[] peakPhaseW) {
 
 		/**
 		 * The free heat into a zone.
@@ -412,7 +446,7 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 		final var zone = ZoneId.of(str(json, "timeZone", "Europe/Amsterdam"));
 
 		var g = obj(json, "grid");
-		final var grid = new Grid(num(g, "importCapacityW", 17_250), num(g, "exportCapacityW", 17_250));
+		final var grid = new Grid(num(g, "importCapacityW", 17_250), num(g, "exportCapacityW", 17_250), phases(g));
 
 		var t = obj(json, "tariff");
 		var fallback = t.has("fallbackSpotEurPerKwh") && !t.get("fallbackSpotEurPerKwh").isJsonNull()
@@ -449,13 +483,45 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 			slots.add(new Slot(Instant.parse(str(s, "start", null)), num(s, "loadW", 0), num(s, "pvW", 0),
 					num(s, "spotEurPerKwh", Double.NaN), forecast, optional(s, "outdoorC"),
 					optional(s, "outdoorForecastC"), optional(s, "ghiWm2"), optional(s, "loadPeakW"),
-					zoneHeat(s)));
+					zoneHeat(s), triple(s, "loadPhaseW"), triple(s, "peakPhaseW")));
 		}
 		checkSlots(slots);
 		if (heatPump != null && slots.stream().anyMatch(s -> s.outdoorC() == null)) {
 			throw new IllegalArgumentException("A heat pump needs outdoorC in every slot");
 		}
 		return new Scenario(name, zone, grid, tariff, planning, battery, pv, ev, heatPump, List.copyOf(slots));
+	}
+
+	private static double[] triple(JsonObject json, String key) {
+		if (!json.has(key) || !json.get(key).isJsonArray()) {
+			return null;
+		}
+		var a = json.getAsJsonArray(key);
+		if (a.size() != 3) {
+			throw new IllegalArgumentException(key + " needs three values (L1, L2, L3)");
+		}
+		return new double[] { a.get(0).getAsDouble(), a.get(1).getAsDouble(), a.get(2).getAsDouble() };
+	}
+
+	private static Phases phases(JsonObject grid) {
+		if (!grid.has("phases") || !grid.get("phases").isJsonObject()) {
+			return null;
+		}
+		var p = grid.getAsJsonObject("phases");
+		var count = (int) num(p, "count", 3);
+		if (count != 1 && count != 3) {
+			throw new IllegalArgumentException("grid.phases.count must be 1 or 3");
+		}
+		return new Phases(count, shares(p, "pv"), shares(p, "battery"), shares(p, "ev"), shares(p, "heatPump"));
+	}
+
+	private static double[] shares(JsonObject p, String key) {
+		var s = triple(p, key);
+		if (s == null) {
+			return Phases.EVEN;
+		}
+		var sum = s[0] + s[1] + s[2];
+		return sum > 0 ? new double[] { s[0] / sum, s[1] / sum, s[2] / sum } : Phases.EVEN;
 	}
 
 	private static Map<String, Double> zoneHeat(JsonObject s) {
