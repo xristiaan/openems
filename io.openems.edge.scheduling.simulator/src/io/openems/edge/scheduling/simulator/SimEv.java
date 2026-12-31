@@ -126,6 +126,18 @@ final class SimEv implements PlanableResource {
 	 * @return what happened
 	 */
 	Executed execute(int slot) {
+		return this.execute(slot, Double.MAX_VALUE);
+	}
+
+	/**
+	 * Executes this quarter with at most this power (a load manager keeping the
+	 * phases below the main fuse).
+	 *
+	 * @param slot the slot's index in the last plan
+	 * @param maxW the most it may draw, in W
+	 * @return what happened
+	 */
+	Executed execute(int slot, double maxW) {
 		if (this.session == null) {
 			return new Executed(null, 0, Double.NaN);
 		}
@@ -143,7 +155,7 @@ final class SimEv implements PlanableResource {
 			mode = planned.mode();
 			budgetW = planned.energyUsedWh() / this.slotHours;
 		}
-		var result = physics.apply(this.soc, mode, 0, budgetW, this.session.targetSoc());
+		var result = physics.apply(this.soc, mode, 0, Math.min(budgetW, maxW), this.session.targetSoc());
 		this.soc = result.nextState();
 		if (mode != this.priorMode) {
 			this.lockRemaining = Math.max(0, this.ev.settings().minSlotsInMode() - 1);

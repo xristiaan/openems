@@ -330,6 +330,42 @@ class SimulationTest {
 		return Scenario.parse(json);
 	}
 
+	/** Quarters in which the battery pushes L1 over its fuse while the rest alone stays below it. */
+	private static int batteryOverL1(Scenario sc, double phaseCapW) throws Exception {
+		var n = 0;
+		for (var q : new Simulation(sc).run()) {
+			var rest = q.loadW() + q.peakExtraW() - q.pvW() / 3;
+			if (rest <= phaseCapW && rest + q.batteryW() / 3 > phaseCapW + 1) {
+				n++;
+			}
+		}
+		return n;
+	}
+
+	@Test
+	void theBatteryKeepsEveryPhaseBelowTheFuse() throws Exception {
+		// 4.5 kW is 1.5 kW a phase; the whole house on L1 (1 kW more than usual, so that charging
+		// at night pushes L1 over), the battery on all three.
+		var json = scenario(true, "perfect");
+		var grid = new JsonObject();
+		grid.addProperty("importCapacityW", 4500);
+		json.add("grid", grid);
+		for (var e : json.getAsJsonArray("slots")) {
+			var s = e.getAsJsonObject();
+			s.addProperty("loadW", s.get("loadW").getAsDouble() + 1000);
+			var a = new com.google.gson.JsonArray();
+			a.add(s.get("loadW").getAsDouble());
+			a.add(0);
+			a.add(0);
+			s.add("loadPhaseW", a);
+		}
+		assertTrue(batteryOverL1(Scenario.parse(json), 1500) > 0, "without the phases the battery charges past L1's fuse");
+		var phases = new JsonObject();
+		phases.addProperty("count", 3);
+		grid.add("phases", phases);
+		assertEquals(0, batteryOverL1(Scenario.parse(json), 1500));
+	}
+
 	@Test
 	void theMainFuseTripsPerPhase() throws Exception {
 		// 9 kW over three phases is 3 kW a phase; the night's 5 kW peak entirely on L1.
