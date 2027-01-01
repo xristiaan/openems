@@ -10,7 +10,9 @@ import io.openems.edge.scheduling.planning.PlanSummary;
 import io.openems.edge.scheduling.planning.PlanableResource;
 import io.openems.edge.scheduling.planning.battery.BatteryMode;
 import io.openems.edge.scheduling.planning.battery.BatteryPhysics;
+import io.openems.edge.scheduling.planning.battery.BatteryPhysicsConfig;
 import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
+import io.openems.edge.scheduling.planning.battery.PeakReserve;
 
 /**
  * The simulated battery: plans with {@link BatteryPlanning}, exactly like the
@@ -28,9 +30,13 @@ final class SimBattery implements PlanableResource {
 	private BatteryMode priorMode = BatteryMode.OFF;
 	private BatteryPlanning.Result lastPlan;
 	private final double slotHours;
+	private final PeakReserve reserve;
+	private final BatteryPhysicsConfig full;
 
 	SimBattery(Scenario.Battery battery, double slotHours) {
 		this.settings = battery.settings();
+		this.reserve = battery.reserve();
+		this.full = battery.physics();
 		this.slotHours = slotHours;
 		this.physics = new BatteryPhysics(battery.settings().physics(), slotHours * 3600);
 		this.soc = battery.initialSoc();
@@ -64,6 +70,53 @@ final class SimBattery implements PlanableResource {
 
 	double soc() {
 		return this.soc;
+	}
+
+	/**
+	 * The peak reserve's part of a slot (PeakReserve, the same as the Battery
+	 * Controller): with {@code needW} above 0 a phase is above its fuse and the
+	 * battery delivers what is missing on top of its own {@code chargeW};
+	 * otherwise it refills the reserve within {@code roomW}.
+	 *
+	 * @param chargeW what the battery does already, charge-positive
+	 * @param needW   what it must deliver for the fuse (W, 0: nothing)
+	 * @param roomW   the room the guard leaves for charging on top of chargeW
+	 * @return the extra power, charge-positive
+	 */
+	double peakReserve(double chargeW, double needW, double roomW) {
+		if (!this.reserve.active()) {
+			return 0;
+		}
+		var extra = 0.0;
+		if (needW > 0) {
+			var missing = needW - Math.max(0, -chargeW);
+			if (missing > 0) {
+				extra = -Math.min(missing, this.reserve.maxShaveW(this.full, this.soc, this.slotHours));
+				this.shavedKwh += -extra * this.slotHours / 1000;
+				if (missing + extra > 1) {
+					this.uncoveredSlots++;
+				}
+			}
+		} else if (chargeW >= 0) {
+			extra = Math.max(0, Math.min(this.reserve.refillW(this.full, this.soc, this.slotHours), roomW - chargeW));
+		}
+		if (extra != 0) {
+			this.soc = PeakReserve.socAfter(this.full, this.soc, extra, this.slotHours);
+		}
+		return extra;
+	}
+
+	private double shavedKwh;
+	private int uncoveredSlots;
+
+	/** The energy the reserve delivered for the fuse over the run, in kWh. */
+	double shavedKwh() {
+		return this.shavedKwh;
+	}
+
+	/** The slots in which a phase stayed above its fuse with the reserve used up. */
+	int uncoveredSlots() {
+		return this.uncoveredSlots;
 	}
 
 	/**

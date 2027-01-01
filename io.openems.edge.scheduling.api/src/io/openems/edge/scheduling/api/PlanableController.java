@@ -45,4 +45,15 @@ public interface PlanableController extends PlanableResource, OpenemsComponent {
 	 */
 	default void setPowerCapW(double maxW) {
 	}
+
+	/**
+	 * What this resource must deliver (discharge) now because a phase is above
+	 * its fuse (peak shaving, 2027-01-01); set by the central guard every cycle
+	 * for a resource that balances the residual (the battery, with its peak
+	 * reserve).
+	 *
+	 * @param demandW the power in W, 0 for nothing
+	 */
+	default void setPeakDemandW(double demandW) {
+	}
 }

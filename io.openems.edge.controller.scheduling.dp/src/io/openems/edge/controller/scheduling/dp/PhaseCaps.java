@@ -28,6 +28,31 @@ final class PhaseCaps {
 	}
 
 	/**
+	 * The caps and, for the balancing resources, what they must deliver for a
+	 * phase above its fuse (their peak reserve, 2027-01-01).
+	 *
+	 * @param caps    per entry its cap in W ({@link Double#MAX_VALUE}: none)
+	 * @param demands per entry what it must deliver in W (0: nothing)
+	 */
+	record Result(double[] caps, double[] demands) {
+	}
+
+	/**
+	 * The caps and the balancing resources' discharge demand.
+	 *
+	 * @param room    the connection's room
+	 * @param gridW   the grid meter's power per phase, import positive; null
+	 *                when not measured per phase
+	 * @param entries the resources that can be capped
+	 * @return the result, in the entries' order
+	 */
+	static Result computeAll(GridRoom room, double[] gridW, List<Entry> entries) {
+		var demands = new double[entries.size()];
+		var caps = compute(room, gridW, entries, demands);
+		return new Result(caps, demands);
+	}
+
+	/**
 	 * The caps.
 	 *
 	 * @param room    the connection's room
@@ -38,6 +63,10 @@ final class PhaseCaps {
 	 *         entries' order
 	 */
 	static double[] compute(GridRoom room, double[] gridW, List<Entry> entries) {
+		return compute(room, gridW, entries, new double[entries.size()]);
+	}
+
+	private static double[] compute(GridRoom room, double[] gridW, List<Entry> entries, double[] demands) {
 		var caps = new double[entries.size()];
 		java.util.Arrays.fill(caps, Double.MAX_VALUE);
 		if (gridW == null || !room.perPhase()) {
@@ -59,6 +88,9 @@ final class PhaseCaps {
 					continue;
 				}
 				caps[i] = guard.maxFor(e.shares());
+				if (e.balancing()) {
+					demands[i] = guard.excessFor(e.shares());
+				}
 				var now = Double.isNaN(e.currentW()) ? 0 : Math.max(0, e.currentW());
 				guard.add(Math.min(now, caps[i]), e.shares());
 			}

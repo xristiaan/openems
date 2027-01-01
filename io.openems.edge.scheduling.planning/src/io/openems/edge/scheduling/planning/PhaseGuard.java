@@ -59,4 +59,18 @@ public final class PhaseGuard {
 	public double maxFor(double[] shares) {
 		return this.phaseW == null ? Double.MAX_VALUE : this.room.roomFor(this.phaseW, shares);
 	}
+
+	/**
+	 * What a resource with these shares must deliver (discharge) so that no
+	 * phase it is on stays above its fuse (peak shaving, 2027-01-01): a
+	 * three-phase battery delivers a third on each phase, so 1 kW too much on
+	 * L1 takes 3 kW.
+	 *
+	 * @param shares its shares of L1, L2, L3
+	 * @return the power in W, 0 when every phase is within its fuse or the
+	 *         guard is not active
+	 */
+	public double excessFor(double[] shares) {
+		return this.phaseW == null ? 0 : Math.max(0, -this.room.signedRoomFor(this.phaseW, shares));
+	}
 }

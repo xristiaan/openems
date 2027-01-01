@@ -50,6 +50,8 @@ public final class Main {
 		var limitW = scenario.grid().importCapacityW();
 		var above = quarters.stream().mapToDouble(q -> Math.max(0, q.gridW() - limitW)).sum() * scenario.slotHours() / 1000;
 		summary.addProperty("batteryGridLimitedKwh", Math.round(simulation.batteryLimitedKwh() * 100) / 100.0);
+		summary.addProperty("peakShavedKwh", Math.round(simulation.peakShavedKwh() * 100) / 100.0);
+		summary.addProperty("peakUncoveredHours", Math.round(simulation.peakUncoveredHours() * 100) / 100.0);
 		summary.addProperty("importAboveCapacityKwh", Math.round(above * 100) / 100.0);
 		summary.addProperty("runSeconds", Math.round((System.nanoTime() - started) / 1e7) / 100.0);
 

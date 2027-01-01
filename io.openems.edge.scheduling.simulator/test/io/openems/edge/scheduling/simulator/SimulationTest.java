@@ -367,6 +367,46 @@ class SimulationTest {
 	}
 
 	@Test
+	void thePeakReserveKeepsL1BelowTheFuse() throws Exception {
+		// 9 kW is 3 kW a phase; the house on L1 and from 18 to 19 h a 3 kW peak on L1 as well
+		// (4.5 kW on L1). A three-phase battery must deliver 3 x 1.5 kW for it: with a 5 kWh
+		// peak reserve it does, without one it only covers the house's own use.
+		var json = scenario(true, "perfect");
+		var grid = new JsonObject();
+		grid.addProperty("importCapacityW", 9000);
+		var phases = new JsonObject();
+		phases.addProperty("count", 3);
+		grid.add("phases", phases);
+		json.add("grid", grid);
+		for (var e : json.getAsJsonArray("slots")) {
+			var s = e.getAsJsonObject();
+			var a = new com.google.gson.JsonArray();
+			a.add(1);
+			a.add(0);
+			a.add(0);
+			s.add("loadPhaseW", a);
+			var hour = Instant.parse(s.get("start").getAsString()).plusSeconds(7200).toString().substring(11, 13);
+			if (Integer.parseInt(hour) == 18) {
+				s.addProperty("loadPeakW", s.get("loadW").getAsDouble() + 3000);
+				s.add("peakPhaseW", a);
+			}
+		}
+		var without = Scenario.parse(json);
+		var peakWithout = Report.summary(without, new Simulation(without).run()).getAsJsonObject("ems")
+				.getAsJsonArray("peakPhaseW").get(0).getAsDouble();
+		assertTrue(peakWithout > 3500, "without a reserve L1 goes over: " + peakWithout);
+
+		json.getAsJsonObject("battery").addProperty("peakReserveWh", 5000);
+		var with = Scenario.parse(json);
+		var sim = new Simulation(with);
+		var peakWith = Report.summary(with, sim.run()).getAsJsonObject("ems").getAsJsonArray("peakPhaseW").get(0)
+				.getAsDouble();
+		assertTrue(peakWith <= 3000 + 1, "with the reserve L1 stays at its fuse: " + peakWith);
+		assertTrue(sim.peakShavedKwh() > 0);
+		assertEquals(0, sim.peakUncoveredHours(), 1e-9);
+	}
+
+	@Test
 	void theMainFuseTripsPerPhase() throws Exception {
 		// 9 kW over three phases is 3 kW a phase; the night's 5 kW peak entirely on L1.
 		var json = scenario(true, "perfect");

@@ -275,6 +275,12 @@ public final class Simulation {
 				}
 				var executed = batteryPlanned ? battery.execute(residualW, k, limitW) : battery.step(BatteryMode.ON, residualW);
 				batteryW = executed.chargeW();
+				// The peak reserve (PeakReserve, shared with the controller): the guard's discharge
+				// for a phase above its fuse, else refilling within the room left.
+				if (guard.active() && batteryPlanned) {
+					batteryW += battery.peakReserve(batteryW, guard.excessFor(this.phases.battery()),
+							guard.maxFor(this.phases.battery()));
+				}
 				degradation = executed.degradationEur();
 				batteryMode = executed.mode().name();
 				soc = battery.soc();
@@ -308,6 +314,8 @@ public final class Simulation {
 					now.outdoorC() == null ? Double.NaN : now.outdoorC(), now.peakExtraW()));
 		}
 		this.batteryLimitedKwh = battery == null ? 0 : battery.limitedKwh();
+		this.peakShavedKwh = battery == null ? 0 : battery.shavedKwh();
+		this.peakUncoveredHours = battery == null ? 0 : battery.uncoveredSlots() * sc.slotHours();
 		if (ev != null) {
 			this.evTotals = new EvTotals(ev.chargedKwh(), ev.shortfallKwh(), refEv.chargedKwh(),
 					refEv.shortfallKwh());
@@ -317,6 +325,18 @@ public final class Simulation {
 
 	private EvTotals evTotals;
 	private double batteryLimitedKwh;
+	private double peakShavedKwh;
+	private double peakUncoveredHours;
+
+	/** The energy the battery's peak reserve delivered for the fuse, in kWh. */
+	public double peakShavedKwh() {
+		return this.peakShavedKwh;
+	}
+
+	/** The hours in which a phase stayed above its fuse although the battery has a peak reserve. */
+	public double peakUncoveredHours() {
+		return this.peakUncoveredHours;
+	}
 
 	/** The phases on a three-phase connection, or null (then only the total). */
 	private final Scenario.Phases phases;

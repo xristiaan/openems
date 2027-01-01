@@ -231,11 +231,12 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		if (capped.isEmpty()) {
 			return;
 		}
-		var caps = this.config.phaseGuard() ? PhaseCaps.compute(this.room(), this.gridPhaseW(), capped.stream()
+		var result = this.config.phaseGuard() ? PhaseCaps.computeAll(this.room(), this.gridPhaseW(), capped.stream()
 				.map(r -> new PhaseCaps.Entry(r.phaseShares(), r.currentPowerW(), r.balancesResidual())).toList())
 				: null;
 		for (var i = 0; i < capped.size(); i++) {
-			capped.get(i).setPowerCapW(caps == null ? Double.MAX_VALUE : caps[i]);
+			capped.get(i).setPowerCapW(result == null ? Double.MAX_VALUE : result.caps()[i]);
+			capped.get(i).setPeakDemandW(result == null ? 0 : result.demands()[i]);
 		}
 	}
 

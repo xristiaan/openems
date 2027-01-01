@@ -13,6 +13,7 @@ import com.google.gson.JsonObject;
 
 import io.openems.edge.scheduling.planning.battery.BatteryPhysicsConfig;
 import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
+import io.openems.edge.scheduling.planning.battery.PeakReserve;
 import io.openems.edge.scheduling.planning.ev.EvPhysicsConfig;
 import io.openems.edge.scheduling.planning.ev.EvPlanning;
 import io.openems.edge.scheduling.planning.heatpump.HeatPumpConfig;
@@ -195,7 +196,13 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 	 *                        (charge from surplus, discharge into the demand), while the
 	 *                        EMS still plans the other resources (heat pump, car, PV)
 	 */
-	public record Battery(BatteryPlanning.Settings settings, double initialSoc, boolean selfConsumption) {
+	public record Battery(BatteryPlanning.Settings settings, double initialSoc, boolean selfConsumption,
+			PeakReserve reserve, BatteryPhysicsConfig physics) {
+
+		/** Without a peak reserve. */
+		public Battery(BatteryPlanning.Settings settings, double initialSoc, boolean selfConsumption) {
+			this(settings, initialSoc, selfConsumption, PeakReserve.NONE, settings.physics());
+		}
 	}
 
 	/**
@@ -604,10 +611,13 @@ public record Scenario(String name, ZoneId zone, Grid grid, Tariff tariff, Plann
 				num(b, "degradationCostEurPerKwh", 0.03), num(b, "degradationCostBoostMultiplier", 2.0), //
 				!b.has("gridCharging") || b.get("gridCharging").getAsBoolean(), //
 				!b.has("gridDischarge") || b.get("gridDischarge").getAsBoolean());
-		var settings = new BatteryPlanning.Settings(physics, num(b, "deviationCostEurPerKwhH", 0.20),
+		// The peak reserve (2027-01-01, PeakReserve, shared with the controller): the planning sees
+		// the normal band raised by it.
+		var reserve = new PeakReserve(num(b, "peakReserveWh", 0) / 1000);
+		var settings = new BatteryPlanning.Settings(reserve.planned(physics), num(b, "deviationCostEurPerKwhH", 0.20),
 				num(b, "endOfHorizonValueFactor", 1.0));
 		return new Battery(settings, num(b, "initialSoc", 0.5),
-				b.has("selfConsumption") && b.get("selfConsumption").getAsBoolean());
+				b.has("selfConsumption") && b.get("selfConsumption").getAsBoolean(), reserve, physics);
 	}
 
 	private static Ev ev(JsonObject e) {

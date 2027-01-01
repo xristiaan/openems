@@ -39,6 +39,7 @@ import io.openems.edge.scheduling.planning.battery.BatteryMode;
 import io.openems.edge.scheduling.planning.battery.BatteryPhysics;
 import io.openems.edge.scheduling.planning.battery.BatteryPhysicsConfig;
 import io.openems.edge.scheduling.planning.battery.BatteryPlanning;
+import io.openems.edge.scheduling.planning.battery.PeakReserve;
 
 /**
  * The Battery Controller: a Plan-able Controller for a battery ESS,
@@ -81,6 +82,8 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 
 	// The central phase guard's cap on charging (W), set every cycle before run().
 	private volatile double powerCapW = Double.MAX_VALUE;
+	// The central phase guard's discharge demand for a phase above its fuse (W).
+	private volatile double peakDemandW = 0;
 
 	// Committed by executePlan; what run()/executeSlot actually acts on.
 	private ExecutionPlan<BatteryMode> activePlan;
@@ -168,6 +171,41 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		this.powerCapW = maxW;
 	}
 
+	@Override
+	public void setPeakDemandW(double demandW) {
+		this.peakDemandW = demandW;
+	}
+
+	private PeakReserve reserve() {
+		return new PeakReserve(this.config.peakReserveKwh());
+	}
+
+	/**
+	 * The ESS power with the peak reserve (PeakReserve, the same as the
+	 * simulator): with a discharge demand at least that (from the reserve, down
+	 * to the normal band's original bottom); otherwise, below the raised
+	 * bottom, at least the refill (the cap on charging follows after).
+	 *
+	 * @param essPowerW the ESS power, discharge-positive
+	 * @param reserve   the reserve
+	 * @param full      the physics without the reserve
+	 * @param soc       the state of charge, 0-1, or null
+	 * @param demandW   the guard's discharge demand, in W
+	 * @return the ESS power, discharge-positive
+	 */
+	static int withReserve(int essPowerW, PeakReserve reserve, BatteryPhysicsConfig full, Double soc, double demandW) {
+		if (!reserve.active() || soc == null) {
+			return essPowerW;
+		}
+		if (demandW > 0) {
+			// a minute ahead: as long as there is energy above the bottom, at full power
+			var shave = Math.min(demandW, reserve.maxShaveW(full, soc, 1.0 / 60));
+			return Math.max(essPowerW, (int) Math.ceil(shave));
+		}
+		var refill = reserve.refillW(full, soc, BatteryPhysics.SLOT_DURATION_SECONDS / 3600.0);
+		return essPowerW > 0 || refill <= 0 ? essPowerW : Math.min(essPowerW, -(int) Math.floor(refill));
+	}
+
 	/**
 	 * The shares of L1, L2, L3 of a phase list such as "L1L2L3" or "L2"; evenly
 	 * when it names none.
@@ -217,7 +255,10 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		this.priorMode = plannedSlot.mode();
 		this.channel(ControllerEssBattery.ChannelId.PLANNED_MODE).setNextValue(plannedSlot.mode().name());
 
-		var essPowerW = capCharge(this.essPowerW(plannedSlot.mode(), plannedSlot.energyUsedWh()), this.powerCapW);
+		var socNow = this.ess.getSoc().get();
+		var essPowerW = capCharge(withReserve(this.essPowerW(plannedSlot.mode(), plannedSlot.energyUsedWh()),
+				this.reserve(), this.fullPhysicsConfig(), socNow == null ? null : socNow / 100.0, this.peakDemandW),
+				this.powerCapW);
 		this.channel(ControllerEssBattery.ChannelId.PLANNED_POWER).setNextValue(essPowerW);
 
 		PowerConstraint.apply(this.ess, this.id(), SingleOrAllPhase.ALL, Pwr.ACTIVE, Relationship.EQUALS, essPowerW);
@@ -263,7 +304,12 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		return (int) Math.floorDiv(elapsedSeconds, (long) BatteryPhysics.SLOT_DURATION_SECONDS);
 	}
 
+	// The physics the planning and the normal steering use: the normal band raised by the peak reserve.
 	private BatteryPhysicsConfig physicsConfig() throws OpenemsNamedException {
+		return this.reserve().planned(this.fullPhysicsConfig());
+	}
+
+	private BatteryPhysicsConfig fullPhysicsConfig() throws OpenemsNamedException {
 		var capacityWh = (double) this.ess.getCapacity().getOrError();
 		return new BatteryPhysicsConfig(//
 				capacityWh, //

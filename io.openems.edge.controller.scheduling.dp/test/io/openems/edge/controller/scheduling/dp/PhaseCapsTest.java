@@ -39,6 +39,19 @@ public class PhaseCapsTest {
 	}
 
 	@Test
+	void aPhaseAboveItsFuseAsksTheBatteryToDischarge() {
+		// L1 carries 4 kW (1 kW above its 3 kW) while the battery idles: it must deliver 3 x 1 kW.
+		var room = new GridRoom(9000, 9000, new double[][] { EVEN });
+		var r = PhaseCaps.computeAll(room, new double[] { 4000, 1000, 1000 },
+				List.of(new PhaseCaps.Entry(EVEN, 0, true)));
+		assertEquals(0, r.caps()[0], 1e-9);
+		assertEquals(3000, r.demands()[0], 1e-9);
+		// already discharging 1.5 kW (the meter shows 3.5 kW on L1): still 3 kW in all
+		r = PhaseCaps.computeAll(room, new double[] { 3500, 500, 500 }, List.of(new PhaseCaps.Entry(EVEN, -1500, true)));
+		assertEquals(3000, r.demands()[0], 1e-9);
+	}
+
+	@Test
 	void noCapWithoutAMeterPerPhase() {
 		var room = new GridRoom(9000, 9000, new double[][] { EVEN });
 		var caps = PhaseCaps.compute(room, null, List.of(new PhaseCaps.Entry(EVEN, 1000, true)));

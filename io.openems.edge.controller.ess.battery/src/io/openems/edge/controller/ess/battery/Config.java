@@ -84,6 +84,9 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "End-of-horizon value factor", description = "Energy still stored at the end of the plan is valued at the plan's average buy price times this factor, minus discharge losses and degradation, since it will save buying energy later. 0: stored energy is worth nothing after the plan.")
 	double endOfHorizonValueFactor() default 1.0;
 
+	@AttributeDefinition(name = "Peak reserve", description = "kWh at the bottom of the NORMAL band kept for peak shaving: the planning and the normal steering stay above it; only the central phase guard discharges it when a phase is above its fuse, and it is refilled as soon as there is room again (within the guard's cap, at any price). 0: none.")
+	double peakReserveKwh() default 0;
+
 	@AttributeDefinition(name = "Phases", description = "The phases the battery inverter is connected on, for the central phase guard: L1L2L3 (three-phase, evenly) or one phase (L1, L2 or L3).")
 	String phases() default "L1L2L3";
 

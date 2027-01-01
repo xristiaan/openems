@@ -119,10 +119,23 @@ public final class GridRoom {
 	 * @return the power in W, at least 0
 	 */
 	public double roomFor(double[] phaseW, double[] shares) {
+		return Math.max(0, this.signedRoomFor(phaseW, shares));
+	}
+
+	/**
+	 * As {@link #roomFor}, but negative when a phase is already above its fuse:
+	 * then minus the power a resource with these shares must deliver (discharge)
+	 * to bring every phase back.
+	 *
+	 * @param phaseW what each phase carries without it, in W
+	 * @param shares its shares of L1, L2, L3
+	 * @return the power in W
+	 */
+	public double signedRoomFor(double[] phaseW, double[] shares) {
 		var room = Double.MAX_VALUE;
 		for (var p = 0; p < 3; p++) {
 			if (shares[p] > 0) {
-				room = Math.min(room, Math.max(0, this.phaseCapacityW() - phaseW[p]) / shares[p]);
+				room = Math.min(room, (this.phaseCapacityW() - phaseW[p]) / shares[p]);
 			}
 		}
 		return room;
