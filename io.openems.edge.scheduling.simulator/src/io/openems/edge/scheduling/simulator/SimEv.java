@@ -155,7 +155,8 @@ final class SimEv implements PlanableResource {
 			mode = planned.mode();
 			budgetW = planned.energyUsedWh() / this.slotHours;
 		}
-		var result = physics.apply(this.soc, mode, 0, Math.min(budgetW, maxW), this.session.targetSoc());
+		// The guard's cap in every mode (EvCurrent, shared with the controller).
+		var result = physics.apply(this.soc, mode, 0, budgetW, this.session.targetSoc(), maxW);
 		this.soc = result.nextState();
 		if (mode != this.priorMode) {
 			this.lockRemaining = Math.max(0, this.ev.settings().minSlotsInMode() - 1);

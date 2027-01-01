@@ -71,26 +71,47 @@ public final class EvPhysics implements StateTransitionFunction<EvMode> {
 	 * @return the power, in W
 	 */
 	public double commandedPowerW(EvMode mode, double availablePowerW) {
-		var c = this.config;
-		var p = switch (mode) {
-		case OFF -> 0;
-		case ON -> {
-			var perAmpere = c.phases() * c.voltageV();
-			yield Math.floor(Math.min(Math.max(0, availablePowerW), c.maxPowerW()) / perAmpere + 1e-9) * perAmpere;
-		}
-		case BOOST, FORCED -> c.maxPowerW();
-		};
-		return p < c.minPowerW() - 1e-9 ? 0 : p;
+		return this.commandedPowerW(mode, availablePowerW, Double.MAX_VALUE);
+	}
+
+	/**
+	 * As {@link #commandedPowerW(EvMode, double)}, never above the phase
+	 * guard's cap ({@link EvCurrent}, shared with the controller).
+	 *
+	 * @param mode            the mode
+	 * @param availablePowerW the budget, in W
+	 * @param capW            the cap, in W
+	 * @return the power, in W
+	 */
+	public double commandedPowerW(EvMode mode, double availablePowerW, double capW) {
+		return EvCurrent.powerW(this.config, EvCurrent.currentA(this.config, mode, availablePowerW, capW));
 	}
 
 	@Override
 	public StateTransitionResult apply(double currentSoc, EvMode mode, int slot, double availablePowerW,
 			Double targetSoc) {
+		return this.apply(currentSoc, mode, slot, availablePowerW, targetSoc, Double.MAX_VALUE);
+	}
+
+	/**
+	 * As {@link #apply(double, EvMode, int, double, Double)}, with the phase
+	 * guard's cap (in every mode).
+	 *
+	 * @param currentSoc      the SoC
+	 * @param mode            the mode
+	 * @param slot            the slot
+	 * @param availablePowerW the budget, in W
+	 * @param targetSoc       the target, or null
+	 * @param capW            the cap, in W
+	 * @return the result
+	 */
+	public StateTransitionResult apply(double currentSoc, EvMode mode, int slot, double availablePowerW,
+			Double targetSoc, double capW) {
 		if (slot >= this.departureSlot) {
 			return new StateTransitionResult(0, currentSoc);
 		}
 		var c = this.config;
-		var p = Math.min(this.commandedPowerW(mode, availablePowerW), this.maxPowerAtW(currentSoc));
+		var p = Math.min(this.commandedPowerW(mode, availablePowerW, capW), this.maxPowerAtW(currentSoc));
 		if (p <= 0) {
 			return new StateTransitionResult(0, currentSoc);
 		}
