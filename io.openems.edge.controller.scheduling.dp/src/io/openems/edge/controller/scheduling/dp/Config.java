@@ -25,8 +25,11 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Grid export capacity", description = "The installation's max grid export (feed-in) capacity, in watts. Producing resources (PV) are only curtailed by the arbitration when net production would exceed this.")
 	double gridExportCapacityW() default 17_250;
 
-	@AttributeDefinition(name = "Base load", description = "Fixed deduction for small, not-individually-planned usage (lights, computers, etc.), in watts. The MVP's flat stand-in for the production product's domestic usage forecast.")
+	@AttributeDefinition(name = "Base load", description = "Fallback for the usage not planned individually (lights, computers, etc.), in watts, spread evenly over the phases: used for a slot without history. Otherwise the forecast is the average of the same quarter on the previous days of the site's measured consumption, total and per phase, the same as the simulator.")
 	double baseLoadW() default 500;
+
+	@AttributeDefinition(name = "Load forecast days", description = "The previous days averaged for the base load forecast (0: always the flat base load). Needs a Timedata service (rrd4j) recording _sum.")
+	int loadForecastDays() default 7;
 
 	@AttributeDefinition(name = "Planning horizon", description = "Number of 15-minute slots to plan ahead — 92, the guaranteed-minimum slot count accounting for a short DST day, not 96.")
 	int planningHorizonSlots() default 92;

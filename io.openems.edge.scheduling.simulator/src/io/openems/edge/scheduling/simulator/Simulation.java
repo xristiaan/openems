@@ -6,6 +6,7 @@ import java.util.List;
 
 import io.openems.edge.scheduling.planning.DpArbitration;
 import io.openems.edge.scheduling.planning.GridRoom;
+import io.openems.edge.scheduling.planning.LoadForecast;
 import io.openems.edge.scheduling.planning.PhaseGuard;
 import io.openems.edge.scheduling.planning.PlanableResource;
 import io.openems.edge.scheduling.planning.PlanningException;
@@ -149,6 +150,7 @@ public final class Simulation {
 		var out = new ArrayList<Quarter>();
 		DpArbitration.Result result = null;
 		double[] baseLoadW = null;
+		double[][] basePhaseW = null;
 		// The current quarter's index in the last plan, and the plan's length.
 		var k = 0;
 		var planLength = 0;
@@ -163,7 +165,11 @@ public final class Simulation {
 					|| ev != null && ev.sessionChanged();
 			if (replan) {
 				var horizon = daily ? this.dailyHorizon(t) : Math.min(sc.planning().horizonSlots(), slots.size() - t);
-				baseLoadW = this.loadForecast(t, horizon);
+				basePhaseW = this.loadForecastVectors(t, horizon);
+				baseLoadW = new double[horizon];
+				for (var h = 0; h < horizon; h++) {
+					baseLoadW[h] = basePhaseW[h][0];
+				}
 				var spot = this.knownSpot(t, horizon);
 				var buy = new double[horizon];
 				var sell = new double[horizon];
@@ -175,7 +181,10 @@ public final class Simulation {
 					// A known peak within the slot (a sauna's habit) keeps its room free; per phase
 					// the tightest phase's room (GridRoom, shared with the controller).
 					var slot = slots.get(t + h);
-					importW[h] = this.room.importRoomW(baseLoadW[h], slot.peakExtraW(), slot.loadPhaseW(), slot.peakPhaseW());
+					// the forecast's spread over the phases (LoadForecast, shared with the controller)
+					var v = basePhaseW[h];
+					importW[h] = this.room.importRoomW(baseLoadW[h], slot.peakExtraW(), new double[] { v[1], v[2], v[3] },
+							slot.peakPhaseW());
 					exportW[h] = this.room.exportRoomW(baseLoadW[h]);
 				}
 				if (pv != null) {
@@ -456,25 +465,35 @@ public final class Simulation {
 	 * @return one value per quarter of the horizon
 	 */
 	double[] loadForecast(int t, int horizon) {
+		var v = this.loadForecastVectors(t, horizon);
+		var out = new double[horizon];
+		for (var h = 0; h < horizon; h++) {
+			out[h] = v[h][0];
+		}
+		return out;
+	}
+
+	/**
+	 * The base load forecast per slot as {@code [total, l1, l2, l3]}: with
+	 * previous days the average of the same quarter on those days
+	 * ({@link LoadForecast}, shared with the controller), its phases too.
+	 */
+	double[][] loadForecastVectors(int t, int horizon) {
 		var sc = this.scenario;
 		final var slots = sc.slots();
 		var planning = sc.planning();
-		var out = new double[horizon];
+		var out = new double[horizon][];
 		for (var h = 0; h < horizon; h++) {
+			final var target = t + h;
 			out[h] = switch (planning.loadForecast()) {
-			case PERFECT -> slots.get(t + h).loadW();
-			case FLAT -> planning.flatLoadW();
+			case PERFECT -> LoadForecast.vector(slots.get(target).loadW(), slots.get(target).loadPhaseW());
+			case FLAT -> LoadForecast.vector(planning.flatLoadW(), null);
 			case PREVIOUS_DAYS -> {
-				var sum = 0.0;
-				var n = 0;
-				for (var d = 1; d <= planning.loadForecastDays(); d++) {
-					var i = t + h - d * this.slotsPerDay();
-					if (i >= 0 && i < t) {
-						sum += slots.get(i).loadW();
-						n++;
-					}
-				}
-				yield n > 0 ? sum / n : planning.flatLoadW();
+				var avg = LoadForecast.previousDays(d -> {
+					var i = target - d * this.slotsPerDay();
+					return i >= 0 && i < t ? LoadForecast.vector(slots.get(i).loadW(), slots.get(i).loadPhaseW()) : null;
+				}, planning.loadForecastDays());
+				yield avg != null ? avg : LoadForecast.vector(planning.flatLoadW(), null);
 			}
 			};
 		}

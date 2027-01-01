@@ -5,8 +5,10 @@ import static org.osgi.service.component.annotations.ReferenceCardinality.OPTION
 import static org.osgi.service.component.annotations.ReferencePolicy.DYNAMIC;
 import static org.osgi.service.component.annotations.ReferencePolicyOption.GREEDY;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
 
@@ -22,6 +24,8 @@ import org.slf4j.LoggerFactory;
 
 import io.openems.common.exceptions.OpenemsError.OpenemsNamedException;
 import io.openems.common.exceptions.OpenemsException;
+import io.openems.common.timedata.Resolution;
+import io.openems.common.types.ChannelAddress;
 import io.openems.edge.common.component.AbstractOpenemsComponent;
 import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.common.component.OpenemsComponent;
@@ -31,6 +35,7 @@ import io.openems.edge.scheduling.api.PlanableController;
 import io.openems.edge.scheduling.planning.DpArbitration;
 import io.openems.edge.scheduling.planning.GridRoom;
 import io.openems.edge.scheduling.planning.PlanningException;
+import io.openems.edge.timedata.api.Timedata;
 import io.openems.edge.timeofusetariff.api.TariffManager;
 import io.openems.edge.timeofusetariff.api.TimeOfUsePrices;
 
@@ -41,10 +46,13 @@ import io.openems.edge.timeofusetariff.api.TimeOfUsePrices;
  * result by calling {@code executePlan} on each resource.
  *
  * <p>
- * <b>Known, deliberate simplifications:</b> {@code availableCapacityW} is a
- * flat {@code gridCapacityW - baseLoadW} every slot, and the export capacity
- * a flat {@code gridExportCapacityW + baseLoadW} (the base load absorbs
- * production too). Local production is not part of either: a producing
+ * <b>Known, deliberate simplifications:</b> {@code availableCapacityW} is
+ * {@code gridCapacityW} minus the base load forecast per slot, per phase when
+ * the resources tell their phases ({@link GridRoom}, the same as the
+ * simulator), and the export capacity {@code gridExportCapacityW} plus it (the
+ * base load absorbs production too). The forecast is the measured
+ * consumption of the same quarter on the previous days, which also holds the
+ * planned consumers: on the safe side. Local production is not part of either: a producing
  * resource (PV) reports its own forecast and {@link DpArbitration} adds its
  * production to the consumers' capacity per slot. A balancing resource
  * (battery) gets the residual of the other plans and the flat base load.
@@ -80,6 +88,13 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 
 	@Reference
 	private ComponentManager componentManager;
+
+	@Reference(policy = DYNAMIC, policyOption = GREEDY, cardinality = OPTIONAL)
+	private volatile Timedata timedata = null;
+
+	// The measured consumption per slot, refreshed from Timedata once an hour.
+	private ConsumptionHistory history = null;
+	private Instant historyAt = Instant.EPOCH;
 
 	private Config config;
 	private Instant lastPlannedSlotStart;
@@ -140,11 +155,18 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		var sellPriceEurPerKwh = pricesEurPerKwh(
 				tariffManager == null ? TimeOfUsePrices.EMPTY_PRICES : tariffManager.getGridSellDayAheadPrices(),
 				priceEurPerKwh);
-		var availableCapacityW = this.availableCapacity(priceEurPerKwh.length);
-		var availableExportCapacityW = this.availableExportCapacity(priceEurPerKwh.length);
-
-		var baseLoadW = new double[priceEurPerKwh.length];
-		Arrays.fill(baseLoadW, this.config.baseLoadW());
+		// The base load forecast per slot and phase (LoadForecast, the same as the simulator).
+		var base = this.baseLoadForecast(now, priceEurPerKwh.length);
+		var baseLoadW = new double[base.length];
+		var room = this.room();
+		var availableCapacityW = new double[base.length];
+		var availableExportCapacityW = new double[base.length];
+		for (var i = 0; i < base.length; i++) {
+			baseLoadW[i] = base[i][0];
+			availableCapacityW[i] = room.importRoomW(baseLoadW[i], 0,
+					new double[] { base[i][1], base[i][2], base[i][3] }, null);
+			availableExportCapacityW[i] = room.exportRoomW(baseLoadW[i]);
+		}
 
 		DpArbitration.Result result;
 		try {
@@ -156,7 +178,7 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		}
 		if (this.config.logPlan()) {
 			this.logInfo(this.log, PlanTable.format(currentSlotStart(now), ZoneId.systemDefault(), priceEurPerKwh,
-					sellPriceEurPerKwh, this.config.baseLoadW(), result));
+					sellPriceEurPerKwh, Arrays.stream(baseLoadW).average().orElse(0), result));
 		}
 
 		for (var resource : resources) {
@@ -230,20 +252,49 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		}
 	}
 
-	private double[] availableCapacity(int slotCount) {
-		var room = this.room();
-		var out = new double[slotCount];
-		for (var i = 0; i < slotCount; i++) {
-			out[i] = room.importRoomW(this.config.baseLoadW(), 0, null, null);
+	/**
+	 * The base load forecast from {@code now}'s slot, per slot
+	 * {@code [total, l1, l2, l3]}: the same quarter on the previous days of the
+	 * site's measured consumption (which also holds the planned consumers, so
+	 * it errs on the safe side), else the flat base load evenly.
+	 */
+	private double[][] baseLoadForecast(Instant now, int slotCount) {
+		var days = this.config.loadForecastDays();
+		var start = currentSlotStart(now);
+		if (days > 0 && this.timedata != null && Duration.between(this.historyAt, now).toMinutes() >= 60) {
+			this.historyAt = now;
+			this.history = this.readHistory(start, days);
 		}
-		return out;
+		var h = days > 0 && this.history != null ? this.history : new ConsumptionHistory(SLOT_DURATION_SECONDS);
+		return h.forecast(start, slotCount, days, this.config.baseLoadW());
 	}
 
-	private double[] availableExportCapacity(int slotCount) {
-		var room = this.room();
-		var out = new double[slotCount];
-		for (var i = 0; i < slotCount; i++) {
-			out[i] = room.exportRoomW(this.config.baseLoadW());
+	private static final String[] CONSUMPTION = { "ConsumptionActivePower", "ConsumptionActivePowerL1",
+			"ConsumptionActivePowerL2", "ConsumptionActivePowerL3" };
+
+	private ConsumptionHistory readHistory(Instant start, int days) {
+		var out = new ConsumptionHistory(SLOT_DURATION_SECONDS);
+		try {
+			var zone = ZoneId.systemDefault();
+			var channels = new java.util.TreeSet<ChannelAddress>();
+			for (var c : CONSUMPTION) {
+				channels.add(new ChannelAddress("_sum", c));
+			}
+			var data = this.timedata.queryHistoricData(null, start.minus(Duration.ofDays(days)).atZone(zone),
+					start.atZone(zone), channels, new Resolution(SLOT_DURATION_SECONDS / 60, ChronoUnit.MINUTES));
+			if (data == null) {
+				return out;
+			}
+			for (var e : data.entrySet()) {
+				var v = new Double[4];
+				for (var i = 0; i < 4; i++) {
+					var j = e.getValue().get(new ChannelAddress("_sum", CONSUMPTION[i]));
+					v[i] = j == null || !j.isJsonPrimitive() ? null : j.getAsDouble();
+				}
+				out.put(e.getKey().toInstant(), v[0], v[1], v[2], v[3]);
+			}
+		} catch (OpenemsNamedException | RuntimeException e) {
+			this.logWarn(this.log, "Load forecast: no history (" + e.getMessage() + "), the flat base load is used");
 		}
 		return out;
 	}
