@@ -79,6 +79,9 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 	// Computed by createPlan, not yet committed.
 	private ExecutionPlan<BatteryMode> pendingPlan;
 
+	// The central phase guard's cap on charging (W), set every cycle before run().
+	private volatile double powerCapW = Double.MAX_VALUE;
+
 	// Committed by executePlan; what run()/executeSlot actually acts on.
 	private ExecutionPlan<BatteryMode> activePlan;
 	private Instant activePlanStart;
@@ -148,6 +151,52 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		this.executeSlot(Instant.now());
 	}
 
+	@Override
+	public double[] phaseShares() {
+		return sharesOf(this.config.phases());
+	}
+
+	@Override
+	public double currentPowerW() {
+		// OpenEMS's ESS convention is discharge-positive; charging counts positive here.
+		var p = this.ess.getActivePower().get();
+		return p == null ? Double.NaN : -p;
+	}
+
+	@Override
+	public void setPowerCapW(double maxW) {
+		this.powerCapW = maxW;
+	}
+
+	/**
+	 * The shares of L1, L2, L3 of a phase list such as "L1L2L3" or "L2"; evenly
+	 * when it names none.
+	 *
+	 * @param phases the phases
+	 * @return the shares, adding up to 1
+	 */
+	static double[] sharesOf(String phases) {
+		var on = new boolean[] { phases != null && phases.contains("L1"), phases != null && phases.contains("L2"),
+				phases != null && phases.contains("L3") };
+		var n = (on[0] ? 1 : 0) + (on[1] ? 1 : 0) + (on[2] ? 1 : 0);
+		var out = new double[3];
+		for (var p = 0; p < 3; p++) {
+			out[p] = n == 0 ? 1.0 / 3 : on[p] ? 1.0 / n : 0;
+		}
+		return out;
+	}
+
+	/**
+	 * The ESS power with the phase guard's cap on charging.
+	 *
+	 * @param essPowerW the ESS power, discharge-positive
+	 * @param capW      the most it may charge, in W
+	 * @return the ESS power, discharge-positive
+	 */
+	static int capCharge(int essPowerW, double capW) {
+		return -essPowerW > capW ? -(int) Math.floor(Math.max(0, capW)) : essPowerW;
+	}
+
 	/**
 	 * Execute Slot: commands the Ess for whichever slot of the active plan
 	 * {@code now} falls into, or holds no constraint if there is none.
@@ -168,7 +217,7 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		this.priorMode = plannedSlot.mode();
 		this.channel(ControllerEssBattery.ChannelId.PLANNED_MODE).setNextValue(plannedSlot.mode().name());
 
-		var essPowerW = this.essPowerW(plannedSlot.mode(), plannedSlot.energyUsedWh());
+		var essPowerW = capCharge(this.essPowerW(plannedSlot.mode(), plannedSlot.energyUsedWh()), this.powerCapW);
 		this.channel(ControllerEssBattery.ChannelId.PLANNED_POWER).setNextValue(essPowerW);
 
 		PowerConstraint.apply(this.ess, this.id(), SingleOrAllPhase.ALL, Pwr.ACTIVE, Relationship.EQUALS, essPowerW);

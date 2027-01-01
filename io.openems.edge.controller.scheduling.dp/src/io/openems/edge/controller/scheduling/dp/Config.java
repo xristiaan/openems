@@ -40,6 +40,12 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 	@AttributeDefinition(name = "Convergence threshold", description = "y: stop iterating once no resource's allocated budget changes by more than this fraction (e.g. 0.05 = 5%) between rounds.")
 	double convergenceThresholdFraction() default 0.05;
 
+	@AttributeDefinition(name = "Phase guard", description = "Keep every phase of the grid connection below its fuse (grid capacity / 3) while a slot runs: every cycle the resources that can be capped (the battery) get the room left on their phases, from the grid meter per phase. Needs a grid meter with power per phase (P1 dongle or energy meter); without one only the planning limits. Put this Controller before the resources in the Scheduler.")
+	boolean phaseGuard() default true;
+
+	@AttributeDefinition(name = "Grid meter ID", description = "The grid meter read per phase by the phase guard.")
+	String meter_id() default "meter0";
+
 	@AttributeDefinition(name = "Log plan", description = "Log the whole plan after every re-plan: per slot the price, each resource's mode, power and state, and the resulting grid power. For testing; verbose.")
 	boolean logPlan() default false;
 

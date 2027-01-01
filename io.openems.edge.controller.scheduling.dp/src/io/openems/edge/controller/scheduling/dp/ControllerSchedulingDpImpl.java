@@ -23,8 +23,10 @@ import org.slf4j.LoggerFactory;
 import io.openems.common.exceptions.OpenemsError.OpenemsNamedException;
 import io.openems.common.exceptions.OpenemsException;
 import io.openems.edge.common.component.AbstractOpenemsComponent;
+import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
+import io.openems.edge.meter.api.ElectricityMeter;
 import io.openems.edge.scheduling.api.PlanableController;
 import io.openems.edge.scheduling.planning.DpArbitration;
 import io.openems.edge.scheduling.planning.GridRoom;
@@ -76,6 +78,9 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 	@Reference(policy = DYNAMIC, policyOption = GREEDY, cardinality = OPTIONAL)
 	private volatile TariffManager tariffManager = null;
 
+	@Reference
+	private ComponentManager componentManager;
+
 	private Config config;
 	private Instant lastPlannedSlotStart;
 
@@ -100,6 +105,9 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 
 	@Override
 	public void run() throws OpenemsNamedException {
+		// Every cycle: the phase guard caps the resources before they run (this Controller runs
+		// before them in the Scheduler).
+		this.guardPhases();
 		var now = Instant.now();
 		var currentSlotStart = currentSlotStart(now);
 		if (currentSlotStart.equals(this.lastPlannedSlotStart)) {
@@ -182,10 +190,44 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		return out;
 	}
 
-	// The room per slot from GridRoom, shared with the simulator (2027-01-01); for now the flat base
-	// load and no phases, as before.
+	// The room per slot from GridRoom, shared with the simulator (2027-01-01): per phase for the
+	// resources that tell their phases; the base load is still flat and spread evenly.
 	private GridRoom room() {
-		return new GridRoom(this.config.gridCapacityW(), this.config.gridExportCapacityW(), null);
+		var shares = this.planableControllers.stream().map(PlanableController::phaseShares)
+				.filter(s -> s != null).toArray(double[][]::new);
+		return new GridRoom(this.config.gridCapacityW(), this.config.gridExportCapacityW(),
+				this.config.phaseGuard() ? shares : null);
+	}
+
+	/**
+	 * The central phase guard (2027-01-01), the same as the simulator's per
+	 * quarter: from the grid meter per phase, each resource that can be capped
+	 * gets the room left on its phases, the battery last.
+	 */
+	private void guardPhases() {
+		var capped = this.planableControllers.stream().filter(r -> r.phaseShares() != null).toList();
+		if (capped.isEmpty()) {
+			return;
+		}
+		var caps = this.config.phaseGuard() ? PhaseCaps.compute(this.room(), this.gridPhaseW(), capped.stream()
+				.map(r -> new PhaseCaps.Entry(r.phaseShares(), r.currentPowerW(), r.balancesResidual())).toList())
+				: null;
+		for (var i = 0; i < capped.size(); i++) {
+			capped.get(i).setPowerCapW(caps == null ? Double.MAX_VALUE : caps[i]);
+		}
+	}
+
+	/** The grid meter's power per phase, import positive, or null when not measured per phase. */
+	private double[] gridPhaseW() {
+		try {
+			ElectricityMeter meter = this.componentManager.getComponent(this.config.meter_id());
+			var l1 = meter.getActivePowerL1().get();
+			var l2 = meter.getActivePowerL2().get();
+			var l3 = meter.getActivePowerL3().get();
+			return l1 == null || l2 == null || l3 == null ? null : new double[] { l1, l2, l3 };
+		} catch (OpenemsNamedException | ClassCastException e) {
+			return null;
+		}
 	}
 
 	private double[] availableCapacity(int slotCount) {
