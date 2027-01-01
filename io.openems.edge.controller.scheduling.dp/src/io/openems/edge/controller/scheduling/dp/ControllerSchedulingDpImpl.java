@@ -27,6 +27,7 @@ import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
 import io.openems.edge.scheduling.api.PlanableController;
 import io.openems.edge.scheduling.planning.DpArbitration;
+import io.openems.edge.scheduling.planning.GridRoom;
 import io.openems.edge.scheduling.planning.PlanningException;
 import io.openems.edge.timeofusetariff.api.TariffManager;
 import io.openems.edge.timeofusetariff.api.TimeOfUsePrices;
@@ -181,15 +182,27 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 		return out;
 	}
 
+	// The room per slot from GridRoom, shared with the simulator (2027-01-01); for now the flat base
+	// load and no phases, as before.
+	private GridRoom room() {
+		return new GridRoom(this.config.gridCapacityW(), this.config.gridExportCapacityW(), null);
+	}
+
 	private double[] availableCapacity(int slotCount) {
+		var room = this.room();
 		var out = new double[slotCount];
-		Arrays.fill(out, Math.max(0, this.config.gridCapacityW() - this.config.baseLoadW()));
+		for (var i = 0; i < slotCount; i++) {
+			out[i] = room.importRoomW(this.config.baseLoadW(), 0, null, null);
+		}
 		return out;
 	}
 
 	private double[] availableExportCapacity(int slotCount) {
+		var room = this.room();
 		var out = new double[slotCount];
-		Arrays.fill(out, Math.max(0, this.config.gridExportCapacityW() + this.config.baseLoadW()));
+		for (var i = 0; i < slotCount; i++) {
+			out[i] = room.exportRoomW(this.config.baseLoadW());
+		}
 		return out;
 	}
 }

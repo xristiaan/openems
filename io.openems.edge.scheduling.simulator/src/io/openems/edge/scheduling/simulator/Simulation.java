@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.openems.edge.scheduling.planning.DpArbitration;
+import io.openems.edge.scheduling.planning.GridRoom;
+import io.openems.edge.scheduling.planning.PhaseGuard;
 import io.openems.edge.scheduling.planning.PlanableResource;
 import io.openems.edge.scheduling.planning.PlanningException;
 import io.openems.edge.scheduling.planning.battery.BatteryMode;
@@ -36,28 +38,21 @@ public final class Simulation {
 		this.scenario = scenario;
 		var ph = scenario.grid().phases();
 		this.phases = ph != null && ph.count() == 3 ? ph : null;
-		double[] steered = null;
+		// The steered resources' phase shares: the room per phase (GridRoom, shared with the controller).
+		var steered = new ArrayList<double[]>();
 		if (this.phases != null) {
-			var list = new ArrayList<double[]>();
 			if (scenario.ev() != null && scenario.ev().controlled()) {
-				list.add(this.phases.ev());
+				steered.add(this.phases.ev());
 			}
 			if (scenario.heatPump() != null && scenario.heatPump().controlled()) {
-				list.add(this.phases.heatPump());
+				steered.add(this.phases.heatPump());
 			}
 			if (scenario.battery() != null && !scenario.battery().selfConsumption()) {
-				list.add(this.phases.battery());
-			}
-			if (!list.isEmpty()) {
-				steered = new double[3];
-				for (var s : list) {
-					for (var p = 0; p < 3; p++) {
-						steered[p] = Math.max(steered[p], s[p]);
-					}
-				}
+				steered.add(this.phases.battery());
 			}
 		}
-		this.steeredShares = steered;
+		this.room = new GridRoom(scenario.grid().importCapacityW(), scenario.grid().exportCapacityW(),
+				steered.toArray(double[][]::new));
 	}
 
 	/**
@@ -177,20 +172,11 @@ public final class Simulation {
 				for (var h = 0; h < horizon; h++) {
 					buy[h] = sc.tariff().buy().apply(spot[h]);
 					sell[h] = sc.tariff().sell().apply(spot[h]);
-					// A known peak within the slot (a sauna's habit) keeps its room free.
-					importW[h] = Math.max(0, sc.grid().importCapacityW() - baseLoadW[h] - slots.get(t + h).peakExtraW());
-					// Per phase: the room of the tightest phase for the steered consumers, so that
-					// their plans fit every phase (PV not counted on: it may not come).
-					if (this.phases != null && this.steeredShares != null) {
-						var load = this.phaseLoad(slots.get(t + h), baseLoadW[h], true);
-						for (var p = 0; p < 3; p++) {
-							if (this.steeredShares[p] > 0) {
-								importW[h] = Math.min(importW[h],
-										Math.max(0, sc.grid().phaseCapacityW() - load[p]) / this.steeredShares[p]);
-							}
-						}
-					}
-					exportW[h] = Math.max(0, sc.grid().exportCapacityW() + baseLoadW[h]);
+					// A known peak within the slot (a sauna's habit) keeps its room free; per phase
+					// the tightest phase's room (GridRoom, shared with the controller).
+					var slot = slots.get(t + h);
+					importW[h] = this.room.importRoomW(baseLoadW[h], slot.peakExtraW(), slot.loadPhaseW(), slot.peakPhaseW());
+					exportW[h] = this.room.exportRoomW(baseLoadW[h]);
 				}
 				if (pv != null) {
 					pv.setForecast(this.pvForecast(t, horizon));
@@ -245,29 +231,27 @@ public final class Simulation {
 						refHeatPump.backupKwh());
 			}
 			// The phases (2026-12-30): what each phase carries before the steered car and battery;
-			// a load manager keeps every phase below the main fuse by giving them less.
-			final var phaseNow = this.phases == null ? null : this.phaseLoad(now, now.loadW(), true);
-			if (phaseNow != null) {
-				for (var p = 0; p < 3; p++) {
-					phaseNow[p] += heatPumpW * this.phases.heatPump()[p] - pvW * this.phases.pv()[p];
-				}
+			// the guard (shared with the controller) keeps every phase below the main fuse.
+			final var guard = new PhaseGuard(this.room, this.phases == null ? null
+					: GridRoom.phaseLoad(now.loadW(), now.loadPhaseW(), now.peakExtraW(), now.peakPhaseW()));
+			if (guard.active()) {
+				guard.add(heatPumpW, this.phases.heatPump());
+				guard.add(-pvW, this.phases.pv());
 			}
 			var evW = 0.0;
 			String evMode = null;
 			var evSoc = Double.NaN;
 			var refEvW = 0.0;
 			if (ev != null) {
-				var executed = ev.execute(k, phaseNow != null && sc.ev().controlled()
-						? this.roomFor(phaseNow, this.phases.ev())
+				var executed = ev.execute(k, guard.active() && sc.ev().controlled()
+						? guard.maxFor(this.phases.ev())
 						: Double.MAX_VALUE);
 				evW = executed.powerW();
 				evMode = executed.mode() == null ? null : executed.mode().name();
 				evSoc = executed.soc();
 				refEvW = refEv.execute(k).powerW();
-				if (phaseNow != null) {
-					for (var p = 0; p < 3; p++) {
-						phaseNow[p] += evW * this.phases.ev()[p];
-					}
+				if (guard.active()) {
+					guard.add(evW, this.phases.ev());
 				}
 			}
 			var batteryW = 0.0;
@@ -277,8 +261,8 @@ public final class Simulation {
 			if (battery != null) {
 				var residualW = now.loadW() - pvW + evW + heatPumpW;
 				var limitW = sc.grid().importCapacityW() - now.peakExtraW();
-				if (phaseNow != null && batteryPlanned) {
-					limitW = Math.min(limitW, residualW + this.roomFor(phaseNow, this.phases.battery()));
+				if (guard.active() && batteryPlanned) {
+					limitW = Math.min(limitW, residualW + guard.maxFor(this.phases.battery()));
 				}
 				var executed = batteryPlanned ? battery.execute(residualW, k, limitW) : battery.step(BatteryMode.ON, residualW);
 				batteryW = executed.chargeW();
@@ -328,37 +312,8 @@ public final class Simulation {
 	/** The phases on a three-phase connection, or null (then only the total). */
 	private final Scenario.Phases phases;
 
-	/** Per phase the largest share a steered consumer (car, heat pump, battery) has on it. */
-	private final double[] steeredShares;
-
-	/**
-	 * A slot's consumption per phase: its own spread (else evenly), scaled to
-	 * loadW, with the peak within the slot.
-	 */
-	private double[] phaseLoad(Scenario.Slot s, double loadW, boolean withPeak) {
-		var ls = s.loadPhaseW();
-		var lsum = ls == null ? 0 : ls[0] + ls[1] + ls[2];
-		var ps = s.peakPhaseW();
-		var psum = ps == null ? 0 : ps[0] + ps[1] + ps[2];
-		var extra = withPeak ? s.peakExtraW() : 0;
-		var out = new double[3];
-		for (var p = 0; p < 3; p++) {
-			var share = lsum > 0 ? ls[p] / lsum : 1.0 / 3;
-			out[p] = loadW * share + extra * (psum > 0 ? ps[p] / psum : share);
-		}
-		return out;
-	}
-
-	/** The most a consumer with these shares may draw without a phase going above the fuse. */
-	private double roomFor(double[] phaseW, double[] shares) {
-		var room = Double.MAX_VALUE;
-		for (var p = 0; p < 3; p++) {
-			if (shares[p] > 0) {
-				room = Math.min(room, Math.max(0, this.scenario.grid().phaseCapacityW() - phaseW[p]) / shares[p]);
-			}
-		}
-		return room;
-	}
+	/** The connection's room for the steered resources (shared with the controller). */
+	private final GridRoom room;
 
 	/**
 	 * The battery's charging cut back by the grid connection over the last run.
