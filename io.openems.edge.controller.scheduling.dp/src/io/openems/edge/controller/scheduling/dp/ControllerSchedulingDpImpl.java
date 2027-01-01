@@ -31,7 +31,9 @@ import io.openems.edge.common.component.ComponentManager;
 import io.openems.edge.common.component.OpenemsComponent;
 import io.openems.edge.controller.api.Controller;
 import io.openems.edge.meter.api.ElectricityMeter;
+import io.openems.edge.scheduling.api.PhaseRoomProvider;
 import io.openems.edge.scheduling.api.PlanableController;
+import io.openems.edge.scheduling.planning.advice.PhaseRoom;
 import io.openems.edge.scheduling.planning.DpArbitration;
 import io.openems.edge.scheduling.planning.GridRoom;
 import io.openems.edge.scheduling.planning.PlanningException;
@@ -73,7 +75,8 @@ import io.openems.edge.timeofusetariff.api.TimeOfUsePrices;
 		immediate = true, //
 		configurationPolicy = ConfigurationPolicy.REQUIRE //
 )
-public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent implements Controller, OpenemsComponent {
+public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent
+		implements PhaseRoomProvider, Controller, OpenemsComponent {
 
 	private static final long SLOT_DURATION_SECONDS = 900;
 	private static final double MWH_PER_KWH = 1000.0;
@@ -92,6 +95,9 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 	@Reference(policy = DYNAMIC, policyOption = GREEDY, cardinality = OPTIONAL)
 	private volatile Timedata timedata = null;
 
+	// The room per phase of the last cycle (Switch-on Advice), null when unknown.
+	private volatile PhaseRoom phaseRoom;
+
 	// The measured consumption per slot, refreshed from Timedata once an hour.
 	private ConsumptionHistory history = null;
 	private Instant historyAt = Instant.EPOCH;
@@ -102,7 +108,8 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 	public ControllerSchedulingDpImpl() {
 		super(//
 				OpenemsComponent.ChannelId.values(), //
-				Controller.ChannelId.values() //
+				Controller.ChannelId.values(), //
+				PhaseRoomProvider.ChannelId.values() //
 		);
 	}
 
@@ -228,16 +235,47 @@ public class ControllerSchedulingDpImpl extends AbstractOpenemsComponent impleme
 	 */
 	private void guardPhases() {
 		var capped = this.planableControllers.stream().filter(r -> r.phaseShares() != null).toList();
+		var gridPhaseW = this.gridPhaseW();
+		this.updatePhaseRoom(capped, gridPhaseW);
 		if (capped.isEmpty()) {
 			return;
 		}
-		var result = this.config.phaseGuard() ? PhaseCaps.computeAll(this.room(), this.gridPhaseW(), capped.stream()
+		var result = this.config.phaseGuard() ? PhaseCaps.computeAll(this.room(), gridPhaseW, capped.stream()
 				.map(r -> new PhaseCaps.Entry(r.phaseShares(), r.currentPowerW(), r.balancesResidual())).toList())
 				: null;
 		for (var i = 0; i < capped.size(); i++) {
 			capped.get(i).setPowerCapW(result == null ? Double.MAX_VALUE : result.caps()[i]);
 			capped.get(i).setPeakDemandW(result == null ? 0 : result.demands()[i]);
 		}
+	}
+
+	// The room per phase for the switch-on advice (Switch-on Advice spec, 2027-01-02).
+	private void updatePhaseRoom(List<PlanableController> steered, double[] gridPhaseW) {
+		var room = gridPhaseW == null ? null
+				: PhaseRoom.of(this.config.gridCapacityW() / 3.0, gridPhaseW, steered.stream()
+						.map(r -> new PhaseRoom.Resource(r.phaseShares(), r.currentPowerW(), r.peakSupportW()))
+						.toList());
+		this.phaseRoom = room;
+		var now = new PhaseRoomProvider.ChannelId[] { PhaseRoomProvider.ChannelId.ROOM_NOW_L1,
+				PhaseRoomProvider.ChannelId.ROOM_NOW_L2, PhaseRoomProvider.ChannelId.ROOM_NOW_L3 };
+		var steeredIds = new PhaseRoomProvider.ChannelId[] { PhaseRoomProvider.ChannelId.ROOM_STEERED_L1,
+				PhaseRoomProvider.ChannelId.ROOM_STEERED_L2, PhaseRoomProvider.ChannelId.ROOM_STEERED_L3 };
+		var battery = new PhaseRoomProvider.ChannelId[] { PhaseRoomProvider.ChannelId.ROOM_BATTERY_L1,
+				PhaseRoomProvider.ChannelId.ROOM_BATTERY_L2, PhaseRoomProvider.ChannelId.ROOM_BATTERY_L3 };
+		for (var p = 0; p < 3; p++) {
+			this.channel(now[p]).setNextValue(room == null ? null : round1(room.nowA()[p]));
+			this.channel(steeredIds[p]).setNextValue(room == null ? null : round1(room.steeredA()[p]));
+			this.channel(battery[p]).setNextValue(room == null ? null : round1(room.batteryA()[p]));
+		}
+	}
+
+	private static double round1(double a) {
+		return Math.round(a * 10) / 10.0;
+	}
+
+	@Override
+	public PhaseRoom phaseRoom() {
+		return this.phaseRoom;
 	}
 
 	/** The grid meter's power per phase, import positive, or null when not measured per phase. */

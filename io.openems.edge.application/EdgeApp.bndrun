@@ -85,6 +85,7 @@
 	bnd.identity;id='io.openems.edge.controller.pv',\
 	bnd.identity;id='io.openems.edge.controller.comfortzone',\
 	bnd.identity;id='io.openems.edge.controller.ev',\
+	bnd.identity;id='io.openems.edge.controller.switchonadvice',\
 	bnd.identity;id='io.openems.edge.device.mqtt',\
 	bnd.identity;id='io.openems.edge.controller.ess.cycle',\
 	bnd.identity;id='io.openems.edge.controller.ess.delaycharge',\
@@ -547,6 +548,7 @@
 	io.openems.edge.hvac.api;version=snapshot,\
 	io.openems.edge.evcharger.api;version=snapshot,\
 	io.openems.edge.controller.ev;version=snapshot,\
+	io.openems.edge.controller.switchonadvice;version=snapshot,\
 	io.openems.edge.device.mqtt;version=snapshot,\
 	io.openems.edge.scheduling.algorithm;version=snapshot,\
 	io.openems.edge.scheduling.planning;version=snapshot,\

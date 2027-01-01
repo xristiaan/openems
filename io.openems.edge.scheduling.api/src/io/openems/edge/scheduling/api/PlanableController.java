@@ -56,4 +56,15 @@ public interface PlanableController extends PlanableResource, OpenemsComponent {
 	 */
 	default void setPeakDemandW(double demandW) {
 	}
+
+	/**
+	 * What this resource can deliver for a peak now, in W: the battery's
+	 * discharge from its peak reserve (Switch-on Advice: "orange"). 0 for
+	 * the rest.
+	 *
+	 * @return the power
+	 */
+	default double peakSupportW() {
+		return 0;
+	}
 }

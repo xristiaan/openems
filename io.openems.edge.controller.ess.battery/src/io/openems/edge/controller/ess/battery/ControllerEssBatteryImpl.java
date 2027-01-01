@@ -176,6 +176,20 @@ public class ControllerEssBatteryImpl extends AbstractOpenemsComponent
 		this.peakDemandW = demandW;
 	}
 
+	@Override
+	public double peakSupportW() {
+		var soc = this.ess.getSoc().get();
+		if (soc == null) {
+			return 0;
+		}
+		try {
+			// what the reserve holds for a quarter at full power
+			return this.reserve().maxShaveW(this.fullPhysicsConfig(), soc / 100.0, 0.25);
+		} catch (OpenemsNamedException e) {
+			return 0;
+		}
+	}
+
 	private PeakReserve reserve() {
 		return new PeakReserve(this.config.peakReserveKwh());
 	}
